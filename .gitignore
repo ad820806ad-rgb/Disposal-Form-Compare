@@ -28,3 +28,6 @@ build/
 # Office / LibreOffice lock files
 ~$*
 .~lock.*#
+
+# Test outputs (測試/跑全部測試.bat)
+測試/輸出/

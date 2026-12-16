@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import datetime as dt
 import difflib
 import hashlib
@@ -1026,13 +1027,14 @@ class Overrides:
     def __init__(self, path: Path | None):
         self.path = path
         self.pages, self.fields, self.excluded, self.fixed = {}, {}, {}, {}
-        self.notreg, self.keys = {}, {}
+        self.notreg, self.keys, self.registered = {}, {}, {}
         if path and path.exists():
             try:
                 d = json.loads(path.read_text("utf-8"))
                 self.pages, self.fields = d.get("pages", {}), d.get("fields", {})
                 self.excluded, self.fixed = d.get("excluded", {}), d.get("fixed", {})
                 self.notreg, self.keys = d.get("notreg", {}), d.get("keys", {})
+                self.registered = d.get("registered", {})
             except (ValueError, OSError):
                 pass
 
@@ -1053,8 +1055,43 @@ class Overrides:
         if on:
             self.notreg[sig] = {"time": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "reason": reason}
         else:
-            self.notreg.pop(sig, None)
+            self.notreg.pop(sig, None)  # 查到的當時單號一起消失
         self.save()
+
+    # 已登錄：書籤回報登錄成功（或使用者自己標）的頁。之後複製登錄清單不再列入，
+    # 再登錄時系統當然找不到它（已經建立了），所以失敗的結果也不會把它標成「無法登錄」
+    def is_registered(self, f):
+        return self.excl_sig(f) in self.registered
+
+    def registered_time(self, f):
+        v = self.registered.get(self.excl_sig(f))
+        return v.get("time", "") if isinstance(v, dict) else ""
+
+    def set_registered(self, f, on: bool, note: str = "", save: bool = True):
+        sig = self.excl_sig(f)
+        if on:
+            self.registered[sig] = {"time": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "note": note}
+        else:
+            self.registered.pop(sig, None)
+        if save:
+            self.save()
+
+    # 無法登錄品項當時的減損單號（書籤「查當時單號」查回來的）
+    def notreg_doc(self, f) -> tuple[str, str, str, str]:
+        """(單號, 案名, 入帳日期, 備註)；還沒查過是空字串。"""
+        v = self.notreg.get(self.excl_sig(f))
+        if not isinstance(v, dict):
+            return "", "", "", ""
+        return v.get("doc_no", ""), v.get("doc_name", ""), v.get("doc_date", ""), v.get("doc_note", "")
+
+    def set_notreg_doc(self, f, no: str, date: str, note: str, name: str = "", save: bool = True):
+        v = self.notreg.get(self.excl_sig(f))
+        if not isinstance(v, dict):
+            return False
+        v.update(doc_no=no, doc_name=name, doc_date=date, doc_note=note)
+        if save:
+            self.save()
+        return True
 
     # 人工更正編號、分號（辨識錯，或紙本已改正）
     def correction(self, f) -> dict:
@@ -1141,10 +1178,21 @@ class Overrides:
             table.pop(sig, None)
         self.save()
 
+    @contextlib.contextmanager
+    def batch(self):
+        """一次改很多頁時，最後只存一次檔。"""
+        self._hold = getattr(self, "_hold", 0) + 1
+        try:
+            yield self
+        finally:
+            self._hold -= 1
+            self.save()
+
     def save(self):
-        if self.path:
+        if self.path and not getattr(self, "_hold", 0):
             self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
-                                             "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys},
+                                             "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys,
+                                             "registered": self.registered},
                                             ensure_ascii=False, indent=1), "utf-8")
 
 
@@ -1224,13 +1272,16 @@ def _ranges(subs):
     return ",".join(out)
 
 
-def registration_list(rows, register: "Register | None"):
+def registration_list(rows, register: "Register | None", ov: "Overrides | None" = None):
     """第一輪檢查後，可以登錄系統的編號、分號清單（書籤「紙本批次登錄」的格式：一行「編號 分號」，分號可寫範圍）。
-    rows 要是套用人工確認後的結果。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
+    rows 要是套用人工確認後的結果。已登錄過的（ov 有紀錄）不列入。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
     seen, by_id, included, skipped, kinds = {}, {}, [], [], Counter()
     for row in rows:
         f, _item, res, _note = row
         if res in SKIPPED:
+            continue
+        if ov is not None and ov.is_registered(f):
+            skipped.append((row, f"已經登錄過（{ov.registered_time(f)}），不再列入"))
             continue
         if res not in REG_READY:
             skipped.append((row, f"{res}，請先處理（改好紙本後勾「已修改」，或確認沒問題）"))
@@ -1302,23 +1353,102 @@ def parse_reg_results(text: str):
 
 
 def apply_reg_results(forms, results, ov: "Overrides"):
-    """把登錄失敗的品項標成「無法登錄」。回傳 (標記的頁數, 需求單中找不到的失敗筆數)。"""
+    """套用書籤的登錄結果：
+    - 成功的頁記成「已登錄」（之後複製登錄清單不再列入）；原本標成無法登錄的取消。
+    - 失敗的頁標成「無法登錄」；但已經登錄過的頁不標（再登錄一次系統當然找不到它）。
+    回傳 dict：marked 新標無法登錄頁數、missing 對不到頁的失敗筆數、registered 新記已登錄頁數、
+    ignored 已登錄過所以沒標的頁數、cleared 這次成功而取消無法登錄的頁數。"""
     by_key = {}
     for f in forms:
         if f.ok and not ov.is_excluded(f):
             by_key.setdefault((norm_code(f.values.get("編號")), _sub(f.values.get("分號"))), []).append(f)
-    marked, missing = 0, 0
+    n = dict(marked=0, missing=0, registered=0, ignored=0, cleared=0)
     for item_id, sub, failed, reason in results:
-        if not failed:
+        fs = by_key.get((item_id, _sub(sub)), [])
+        if failed and not fs:
+            n["missing"] += 1
+        for f in fs:
+            if not failed:
+                if not ov.is_registered(f):
+                    ov.set_registered(f, True, reason, save=False)
+                    n["registered"] += 1
+                if ov.is_notreg(f):
+                    ov.notreg.pop(ov.excl_sig(f), None)
+                    n["cleared"] += 1
+            elif ov.is_registered(f):
+                n["ignored"] += 1
+            elif not ov.is_notreg(f):
+                ov.set_notreg(f, True, reason or "系統登錄失敗")
+                n["marked"] += 1
+    ov.save()
+    return n
+
+
+# ---------------------------------------------------------------- 無法登錄品項：查當時的減損單號
+
+LOOKUP_HEADER = "#PTOOL查減損單號"
+LOOKUP_RESULT_HEADER = "#PTOOL減損單號結果"
+
+
+def lookup_list(rows):
+    """所有「無法登錄」頁的編號、分號（給書籤「查當時單號」）：重複的只列一次，同編號分號相連的合併成範圍。
+    回傳 (文字, 頁數, 品項數)。"""
+    by_id, seen, pages = {}, set(), 0
+    for f, _item, res, _note in rows:
+        if res != NOTREG or not f.ok:
             continue
+        pages += 1
+        k = (norm_code(f.values.get("編號")), _sub(f.values.get("分號")))
+        if not k[0] or k in seen:
+            continue
+        seen.add(k)
+        by_id.setdefault(k[0], []).append(k[1])
+    lines = [LOOKUP_HEADER] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]
+    return "\n".join(lines), pages, len(seen)
+
+
+def parse_lookup_results(text: str):
+    """書籤查回來的結果 → [(編號, 分號, 單號, 入帳日期, 備註, 案名)]。
+    一行一筆：編號<Tab>分號<Tab>單號<Tab>入帳日期<Tab>備註<Tab>案名（單號、案名可以有好幾個，用「、」隔開，順序對齊；
+    查不到是空的；舊版書籤沒有案名欄）。
+    也接受自己打的「編號 分號 單號」（空白隔開）。"""
+    out = []
+    for raw in (text or "").splitlines():
+        raw = raw.strip()
+        ln = unicodedata.normalize("NFKC", raw)
+        if not ln or ln.startswith("#"):
+            continue
+        parts = [p.strip() for p in raw.split("\t")] if "\t" in raw else raw.split(None, 2)
+        if len(parts) < 2:
+            continue
+        item_id, subs = norm_code(parts[0]), unicodedata.normalize("NFKC", parts[1])
+        if not item_id or not re.match(r"\d", subs):
+            continue
+        no, date, note, name = (parts + ["", "", "", ""])[2:6]
+        for s in _expand_subs(subs):
+            out.append((item_id, norm_code(s), no.strip(), date.strip(), note.strip(), name.strip()))
+    return out
+
+
+def apply_lookup_results(forms, results, ov: "Overrides"):
+    """把查到的當時單號填進「無法登錄」的頁。回傳 (填了單號的頁數, 查不到單號的頁數, 對不到無法登錄頁的筆數)。"""
+    by_key = {}
+    for f in forms:
+        if f.ok and ov.is_notreg(f) and not ov.is_excluded(f):
+            by_key.setdefault((norm_code(f.values.get("編號")), _sub(f.values.get("分號"))), []).append(f)
+    found = empty = missing = 0
+    for item_id, sub, no, date, note, name in results:
         fs = by_key.get((item_id, _sub(sub)), [])
         if not fs:
             missing += 1
         for f in fs:
-            if not ov.is_notreg(f):
-                ov.set_notreg(f, True, reason or "系統登錄失敗")
-                marked += 1
-    return marked, missing
+            ov.set_notreg_doc(f, no, date, note or ("" if no else "查不到"), name, save=False)
+            if no:
+                found += 1
+            else:
+                empty += 1
+    ov.save()
+    return found, empty, missing
 
 
 def ledger_self_check(ledger: list[LedgerItem]):
@@ -1343,6 +1473,58 @@ FILL = {
     NOTREG: PatternFill("solid", fgColor="E4DFEC"),
 }
 HEAD_FILL = PatternFill("solid", fgColor="D9E1F2")
+
+
+GROUP_FILLS = (PatternFill("solid", fgColor="EEF3FB"), PatternFill("solid", fgColor="FFFFFF"))
+
+
+def _notreg_sheets(wb, notreg, ov):
+    """「無法登錄」工作表（同一張單的排在一起，每組交替底色）＋「無法登錄（依單號）」（一張單一列）。"""
+    def doc(f):
+        return ov.notreg_doc(f) if ov else ("", "", "", "")
+
+    def gkey(f):
+        no, name, _date, _note = doc(f)
+        return (0 if no else 1, no, name)  # 查不到單號的放最後
+
+    def subkey(f):
+        return (norm_code(f.values.get("編號")), _sub_sort(_sub(f.values.get("分號"))), f.file, f.page)
+
+    rows = sorted(notreg, key=lambda r: (gkey(r[0]), subkey(r[0])))
+    ws = _sheet(wb, "無法登錄", ["當時減損單號", "當時案名", "當時入帳日期", "掃描檔", "頁", "編號-分號",
+                                 "標記時間", "原因", "查詢備註"], [22, 30, 14, 26, 5, 24, 18, 50, 30])
+    last, shade = None, 1
+    for f, _item, _res, _note in rows:
+        no, name, date, note = doc(f)
+        if gkey(f) != last:
+            last, shade = gkey(f), 1 - shade
+        ws.append([no, name, date, f.file, f.page, f.key if f.ok else "", ov.notreg_time(f) if ov else "",
+                   (ov.notreg_reason(f) if ov else "") or "系統無法登錄", note])
+        for c in range(1, 10):
+            ws.cell(ws.max_row, c).fill = GROUP_FILLS[shade]
+        ws.cell(ws.max_row, 8).fill = FILL[NOTREG]
+
+    # 依單號：一張單（單號＋案名）一列；同編號的分號合併成範圍
+    groups = {}
+    for f, _item, _res, _note in rows:
+        no, name, date, note = doc(f)
+        g = groups.setdefault(gkey(f), {"no": no, "name": name, "dates": [], "subs": {}, "pages": [], "notes": []})
+        if date and date not in g["dates"]:
+            g["dates"].append(date)
+        if not no and note and note not in g["notes"]:
+            g["notes"].append(note)
+        if f.ok:
+            g["subs"].setdefault(norm_code(f.values.get("編號")), []).append(_sub(f.values.get("分號")))
+        g["pages"].append(f"{f.file} 第{f.page}頁")
+    ws2 = _sheet(wb, "無法登錄（依單號）", ["當時減損單號", "當時案名", "當時入帳日期", "頁數", "編號 分號", "需求單", "說明"],
+                 [22, 30, 14, 6, 40, 40, 30])
+    for k in sorted(groups):
+        g = groups[k]
+        items = "\n".join(f"{i} {_ranges(sorted(set(s), key=_sub_sort))}" for i, s in sorted(g["subs"].items()))
+        ws2.append([g["no"] or "（查不到單號）", g["name"], "、".join(g["dates"]), len(g["pages"]), items,
+                    "\n".join(g["pages"]), "、".join(g["notes"])])
+        for c in (5, 6, 7):
+            ws2.cell(ws2.max_row, c).alignment = Alignment(wrap_text=True, vertical="top")
 
 
 def _sheet(wb, title, headers, widths):
@@ -1420,12 +1602,14 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     head1 = ["掃描檔", "頁", "編號-分號(辨識)", "結果", "說明"]
     if not first_round:
         head1 += ["減損單檔", "減損單頁", "減損單號"]
-    ws1 = _sheet(wb, "需求單結果", head1, [26, 5, 24, 12, 80, 22, 8, 14][:len(head1)])
+    head1 += ["已登錄系統"]
+    ws1 = _sheet(wb, "需求單結果", head1, [26, 5, 24, 12, 80] + ([] if first_round else [22, 8, 14]) + [16])
     order = {DIFF: 0, CHECK: 1, FIXED: 2, CONFIRMED: 3, OK: 4}
     for f, item, res, note in sorted(rows, key=lambda r: (order[r[2]], r[0].file, r[0].page)):
         line = [f.file, f.page, f.key if f.ok else "", res, note]
         if not first_round:
             line += [item.file if item else "", item.page if item else "", item.doc_no if item else ""]
+        line += [ov.registered_time(f) if ov is not None and ov.is_registered(f) else ""]
         ws1.append(line)
         ws1.cell(ws1.max_row, 4).fill = FILL[res]
         ws1.cell(ws1.max_row, 5).alignment = Alignment(wrap_text=True, vertical="top")
@@ -1463,11 +1647,7 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
                 ws4.cell(ws4.max_row, 5).fill = FILL[CHECK]
 
         if notreg:
-            ws6 = _sheet(wb, "無法登錄", ["掃描檔", "頁", "編號-分號", "標記時間", "原因"], [26, 5, 24, 18, 50])
-            for f, _item, _res, _note in notreg:
-                ws6.append([f.file, f.page, f.key if f.ok else "", ov.notreg_time(f) if ov else "",
-                            (ov.notreg_reason(f) if ov else "") or "系統無法登錄"])
-                ws6.cell(ws6.max_row, 5).fill = FILL[NOTREG]
+            _notreg_sheets(wb, notreg, ov)
 
         if excluded:
             ws5 = _sheet(wb, "已抽除", ["掃描檔", "頁", "編號-分號(辨識)", "抽除時間", "說明"], [26, 5, 24, 18, 40])
