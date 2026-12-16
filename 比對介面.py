@@ -523,7 +523,7 @@ class App(tk.Tk):
             stl = tk.Label(info, text="", bg=SURFACE, fg=TEXT2, font=(UI_FONT, 10, "bold"), anchor="w")
             stl.pack(side="left", padx=(0, 22))
             btns = tk.Frame(p, bg=SURFACE)
-            btns.pack(side="right", anchor="center")
+            btns.pack(side="right", anchor="center", before=left)  # 先排按鈕：視窗窄時擠的是說明文字，不是按鈕
             if i < len(STEPS) - 1:
                 ttk.Button(btns, text=f"下一步：{STEPS[i + 1][0]} ▶", style="Link.TButton", takefocus=0,
                            command=lambda k=i + 1: self._view_step(k)).pack(side="right", padx=(10, 0))

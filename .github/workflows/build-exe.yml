@@ -37,6 +37,13 @@ jobs:
         run: python -c "import 報廢比對, 比對介面; print('import ok')"
       - name: 介面自動測試（假資料：審核、快捷鍵、拖移、視窗大小，並截圖）
         run: python tests/ui_smoke.py smoke_shots
+      - name: 螢幕改成 1920×1080（預設 1024×768 太小，原 repo 的版面測試以一般桌機為準）
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "螢幕：$([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
       - name: 安裝繁體中文 OCR（原 repo 的測試要辨識假需求單）
         shell: pwsh
         run: |
