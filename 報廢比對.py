@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unicodedata
@@ -326,13 +327,18 @@ def load_register(paths) -> Register | None:
 _engine = None
 
 
+class OcrUnavailable(RuntimeError):
+    """這台電腦不能辨識（沒有繁體中文 OCR 語言）：每一頁都會失敗，整批停下來，不逐頁標記。"""
+
+
 def ocr_words(gray: np.ndarray):
     """回傳 [(text, x, y, w, h)]，每個 word 一筆，依行序。"""
     global _engine
     if _engine is None:
         _engine = OcrEngine.try_create_from_language(Language("zh-Hant-TW"))
         if _engine is None:
-            sys.exit("錯誤：此電腦沒有安裝繁體中文 OCR 語言（設定 > 時間與語言 > 語言 > 中文(台灣) > 選用功能：光學字元辨識）。")
+            # 以前用 sys.exit：在介面的背景執行緒裡只會讓執行緒默默結束，畫面一直停在「辨識中」
+            raise OcrUnavailable("此電腦沒有安裝繁體中文 OCR 語言（設定 > 時間與語言 > 語言 > 中文(台灣) > 選用功能：光學字元辨識）。")
 
     async def run():
         dw = DataWriter()
@@ -425,6 +431,7 @@ class FormResult:
     ocr_key: str = ""                            # 辨識當下的編號-分號；人工更正後仍用它識別這一頁
     orig: dict = field(default_factory=dict)     # 人工更正過的欄位 -> (原辨識值, 原落選值)
     locked: bool = False                         # 編號、分號經人工確認（更正視窗按了確定）：比對時不猜別的編號
+    error: str = ""                              # 辨識這頁時發生錯誤（這頁標成需確認，其他頁照常辨識；不存進暫存，下次重試）
 
     @property
     def key(self):
@@ -626,17 +633,78 @@ def process_page(page, file_name: str, pno: int, debug_dir: Path | None = None, 
     return r
 
 
+def failed_page(file_name: str, pno: int, err: BaseException | str, page=None) -> FormResult:
+    """辨識失敗的頁：標成需確認（ok=False），盡量附上預覽圖讓使用者看紙本。"""
+    msg = err if isinstance(err, str) else f"{type(err).__name__}: {err}"
+    r = FormResult(file_name, pno, error=msg,
+                   note=f"這頁辨識失敗（{msg}），其他頁照常處理；請重新執行再試一次，或看掃描圖人工確認")
+    if page is not None:
+        try:
+            dpi = max(30, int(PREVIEW_WIDTH / max(1.0, page.rect.width) * 72))
+            pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+            r.preview = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w).copy()
+            r.scale = r.preview.shape[1] / (page.rect.width / 72 * DPI)
+        except Exception:
+            pass  # 連預覽圖都轉不出來：只顯示錯誤訊息
+    return r
+
+
+def safe_process_page(doc, pno: int, file_name: str, debug_dir: Path | None = None, on_render=None) -> FormResult:
+    """辨識第 pno 頁（從 1 起算）；這頁出錯時回傳 failed_page，不中斷整批。
+    OcrUnavailable（電腦不能辨識）每一頁都會失敗，照樣往外丟。"""
+    page = None
+    try:
+        page = doc.load_page(pno - 1)
+        return process_page(page, file_name, pno, debug_dir, on_render)
+    except OcrUnavailable:
+        raise
+    except Exception as e:  # 掃描檔壞頁、影像處理或 OCR 例外等
+        return failed_page(file_name, pno, e, page)
+
+
+def open_forms(path: Path):
+    """準備辨識一份掃描檔：回傳 (暫存鍵, 完整暫存或 None, 已辨識的頁 {頁碼: FormResult}, 文件或 None, 錯誤或 None)。
+    有完整暫存就不開 PDF；沒有的話把上次中斷前辨識好的頁讀出來，只辨識剩下的。"""
+    try:
+        key = cache_key(path)
+    except OSError as e:
+        return None, None, {}, None, e
+    cached = load_cached_forms(path, key)
+    if cached is not None:
+        return key, cached, {}, None, None
+    try:
+        doc = pymupdf.open(path)
+    except Exception as e:  # 檔案壞掉、不是 PDF
+        return key, None, {}, None, e
+    return key, None, load_page_cache(path.name, key), doc, None
+
+
 def read_forms(path: Path, debug_dir: Path | None) -> list[FormResult]:
-    cached = None if debug_dir else load_cached_forms(path)
+    if debug_dir:  # 要輸出格線圖：一律重新辨識
+        key, cached, done, doc, err = cache_key(path), None, {}, None, None
+        try:
+            doc = pymupdf.open(path)
+        except Exception as e:
+            err = e
+    else:
+        key, cached, done, doc, err = open_forms(path)
     if cached is not None:
         print(f"  （沿用之前的辨識結果，共 {len(cached)} 頁）")
         return cached
+    if err is not None:
+        print(f"  {path.name} 打不開：{err}")
+        return [failed_page(path.name, 1, f"檔案打不開：{err}")]
+    if done:
+        print(f"  （上次辨識到一半，沿用已完成的 {len(done)} 頁）")
     results = []
-    for pno, page in enumerate(pymupdf.open(path), 1):
-        r = process_page(page, path.name, pno, debug_dir)
+    for pno in range(1, doc.page_count + 1):
+        r = done.get(pno)
+        if r is None:
+            r = safe_process_page(doc, pno, path.name, debug_dir)
+            save_page_cache(key, r)
         results.append(r)
         print(f"  {path.name} 第{pno}頁：{'編號 ' + r.key if r.ok else r.note}")
-    save_cached_forms(path, results)
+    save_cached_forms(path, results, key)
     for r in results:
         r.preview = None  # 命令列模式不需要預覽圖，省記憶體
     return results
@@ -646,14 +714,41 @@ def read_forms(path: Path, debug_dir: Path | None) -> list[FormResult]:
 # 第一輪檢查和第二輪比對之間隔了登錄系統、下載減損單，可能已經關過程式；
 # 辨識結果依掃描檔內容存起來，同一份掃描檔第二次不用重新辨識。
 # 格式：一個 zip（meta.json＋PNG 圖），不用 pickle，暫存檔被換掉也不會執行任何程式碼。
+# 辨識中每做完一頁就先存到「<雜湊>.part」資料夾（p頁碼.json＋PNG），中途停止、當機或關掉程式，
+# 下次只辨識剩下的頁；整份做完才合併成 zip、刪掉 .part。辨識失敗的頁不存，下次會重試。
 
 CACHE_DIR = "辨識暫存"
 CACHE_VERSION = 1
 
 
-def _cache_file(pdf: Path) -> Path:
-    h = hashlib.sha1(Path(pdf).read_bytes()).hexdigest()
-    return HERE / CACHE_DIR / f"{h}.zip"
+def cache_key(pdf: Path) -> str:
+    """掃描檔內容的雜湊（檔名改了也認得；內容換了就重新辨識）。"""
+    h = hashlib.sha1()
+    with open(pdf, "rb") as fp:
+        for chunk in iter(lambda: fp.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cache_file(pdf: Path, key: str | None = None) -> Path:
+    return HERE / CACHE_DIR / f"{key or cache_key(pdf)}.zip"
+
+
+def _part_dir(key: str) -> Path:
+    return HERE / CACHE_DIR / f"{key}.part"
+
+
+def _page_meta(f: FormResult) -> dict:
+    values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值（人工更正另存在人工確認紀錄）
+    alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
+    return dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
+                scale=f.scale, note=f.note, ocr_key=f.ocr_key)
+
+
+def _form_from_meta(name: str, m: dict) -> FormResult:
+    return FormResult(name, m["page"], ok=m["ok"], values=m["values"], alts=m["alts"],
+                      boxes={k: tuple(tuple(b) for b in v) for k, v in m["boxes"].items()},
+                      scale=m["scale"], note=m["note"], ocr_key=m["ocr_key"])
 
 
 def _png(img) -> bytes:
@@ -664,19 +759,71 @@ def _unpng(b: bytes):
     return cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_GRAYSCALE)
 
 
-def save_cached_forms(pdf: Path, forms: list[FormResult]):
+def save_page_cache(key: str | None, f: FormResult):
+    """辨識完一頁就存起來（中斷後可以接著做）。辨識失敗的頁不存。"""
+    if not key or f.error:
+        return
     try:
-        out = _cache_file(pdf)
+        d = _part_dir(key)
+        d.mkdir(parents=True, exist_ok=True)
+        fields = list(FORM_FIELDS)
+        if f.preview is not None:
+            (d / f"p{f.page}.png").write_bytes(_png(f.preview))
+        for fname, img in f.crops.items():
+            if img is not None and img.size:
+                (d / f"p{f.page}_{fields.index(fname)}.png").write_bytes(_png(img))
+        # json 最後寫（先寫暫存檔再改名）：有 json 就代表這頁的圖都存好了
+        tmp = d / f"p{f.page}.json.tmp"
+        tmp.write_text(json.dumps({"version": CACHE_VERSION, **_page_meta(f)}, ensure_ascii=False), "utf-8")
+        os.replace(tmp, d / f"p{f.page}.json")
+    except OSError:
+        pass  # 暫存只是加速，存不了不影響結果
+
+
+def load_page_cache(name: str, key: str | None) -> dict[int, FormResult]:
+    """上次辨識到一半存下來的頁 {頁碼: FormResult}；沒有或壞掉的頁就略過（重新辨識）。"""
+    out = {}
+    if not key:
+        return out
+    d = _part_dir(key)
+    if not d.is_dir():
+        return out
+    fields = list(FORM_FIELDS)
+    for js in d.glob("p*.json"):
+        try:
+            m = json.loads(js.read_text("utf-8"))
+            if m.get("version") != CACHE_VERSION:
+                continue
+            f = _form_from_meta(name, m)
+            png = d / f"p{f.page}.png"
+            if png.exists():
+                f.preview = _unpng(png.read_bytes())
+            for j, fname in enumerate(fields):
+                c = d / f"p{f.page}_{j}.png"
+                if c.exists():
+                    f.crops[fname] = _unpng(c.read_bytes())
+            out[f.page] = f
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def save_cached_forms(pdf: Path, forms: list[FormResult], key: str | None = None):
+    """整份辨識完：合併成一個 zip。有辨識失敗的頁時不合併，保留逐頁暫存，下次只重試失敗的頁。"""
+    try:
+        key = key or cache_key(pdf)
+        if any(f.error for f in forms):
+            for f in forms:
+                save_page_cache(key, f)  # 確保成功的頁都在逐頁暫存裡
+            return
+        out = _cache_file(pdf, key)
         out.parent.mkdir(exist_ok=True)
         fields = list(FORM_FIELDS)
         meta = []
         tmp = out.with_suffix(".tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:  # PNG 已經壓過
             for i, f in enumerate(forms):
-                values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值
-                alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
-                meta.append(dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
-                                 scale=f.scale, note=f.note, ocr_key=f.ocr_key))
+                meta.append(_page_meta(f))
                 if f.preview is not None:
                     z.writestr(f"p{i}.png", _png(f.preview))
                 for fname, img in f.crops.items():
@@ -684,13 +831,14 @@ def save_cached_forms(pdf: Path, forms: list[FormResult]):
                         z.writestr(f"p{i}_{fields.index(fname)}.png", _png(img))
             z.writestr("meta.json", json.dumps({"version": CACHE_VERSION, "pages": meta}, ensure_ascii=False))
         os.replace(tmp, out)
+        shutil.rmtree(_part_dir(key), ignore_errors=True)
     except OSError:
         pass  # 暫存只是加速，存不了不影響結果
 
 
-def load_cached_forms(pdf: Path) -> list[FormResult] | None:
+def load_cached_forms(pdf: Path, key: str | None = None) -> list[FormResult] | None:
     try:
-        p = _cache_file(pdf)
+        p = _cache_file(pdf, key)
         if not p.exists():
             return None
         fields = list(FORM_FIELDS)
@@ -701,9 +849,7 @@ def load_cached_forms(pdf: Path) -> list[FormResult] | None:
                 return None
             names = set(z.namelist())
             for i, m in enumerate(d["pages"]):
-                f = FormResult(Path(pdf).name, m["page"], ok=m["ok"], values=m["values"], alts=m["alts"],
-                               boxes={k: tuple(tuple(b) for b in v) for k, v in m["boxes"].items()},
-                               scale=m["scale"], note=m["note"], ocr_key=m["ocr_key"])
+                f = _form_from_meta(Path(pdf).name, m)
                 if f"p{i}.png" in names:
                     f.preview = _unpng(z.read(f"p{i}.png"))
                 for j, fname in enumerate(fields):
@@ -1527,9 +1673,17 @@ def main():
         debug_dir = HERE / "debug"
         debug_dir.mkdir(exist_ok=True)
     forms = []
-    for p in form_files:
-        print(f"辨識需求單 {p.name} …")
-        forms += read_forms(p, debug_dir)
+    try:
+        for p in form_files:
+            print(f"辨識需求單 {p.name} …")
+            forms += read_forms(p, debug_dir)
+    except OcrUnavailable as e:
+        print(f"錯誤：{e}")
+        return 1
+    failed = [f for f in forms if f.error]
+    if failed:
+        print(f"注意：{len(failed)} 頁辨識失敗，已標成需確認（再執行一次會只重試這些頁）：" +
+              "、".join(f"{f.file} 第{f.page}頁" for f in failed[:10]) + ("…" if len(failed) > 10 else ""))
 
     # 套用之前在介面上做的抽除與人工確認
     ov = Overrides(HERE / OVERRIDE_FILE)

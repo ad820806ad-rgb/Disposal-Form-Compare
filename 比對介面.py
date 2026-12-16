@@ -23,7 +23,6 @@ import tkinter.font  # noqa: F401  （tk.font 需要先匯入）
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-import pymupdf
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 import 報廢比對 as core
@@ -182,12 +181,13 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
         register = reg_cache.get(register_files) if reg_cache else core.load_register(register_files)
         q.put(("ledger", None if ledger is None else len(ledger), len(register) if register is not None else None))
 
-        plan = []
-        for p in form_files:
-            cached = core.load_cached_forms(p)
-            plan.append((p, cached, None if cached is not None else pymupdf.open(p)))
-        q.put(("total", sum(len(c) if c is not None else len(d) for _p, c, d in plan),
-               sum(len(c) for _p, c, _d in plan if c is not None)))
+        # 每份掃描檔：完整暫存、上次辨識到一半的頁、要辨識的文件（打不開的檔案記成一頁「辨識失敗」，不中斷整批）
+        plan = [(p, *core.open_forms(p)) for p in form_files]
+
+        def n_pages(cached, doc):
+            return len(cached) if cached is not None else (doc.page_count if doc is not None else 1)
+        q.put(("total", sum(n_pages(c, d) for _p, _k, c, _done, d, _e in plan),
+               sum(len(c) if c is not None else len(done) for _p, _k, c, done, _d, _e in plan)))
 
         matcher = core.Matcher(ledger, register)
 
@@ -198,32 +198,54 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
                 row, det = matcher.check(f)
             q.put(("page_done", idx, row, det))
 
+        started = set()  # 已經送過 page_start 的 idx
+
+        def page_start(i, name, pno, img):
+            started.add(i)
+            q.put(("page_start", i, name, pno, img))
+
         idx = 0
-        for p, cached, doc in plan:
+        for p, key, cached, done, doc, err in plan:
             if cached is not None:
                 for f in cached:
                     if stop.is_set():
                         q.put(("stopped",))
                         return
-                    q.put(("page_start", idx, p.name, f.page, f.preview))
+                    page_start(idx, p.name, f.page, f.preview)
                     finish(idx, f)
                     idx += 1
                 continue
+            if doc is None:  # 檔案打不開
+                f = core.failed_page(p.name, 1, f"檔案打不開：{err}")
+                page_start(idx, p.name, 1, None)
+                finish(idx, f)
+                idx += 1
+                continue
             results = []
-            for pno, page in enumerate(doc, 1):
+            for pno in range(1, doc.page_count + 1):
                 if stop.is_set():
                     q.put(("stopped",))
                     return
-                f = core.process_page(
-                    page, p.name, pno,
-                    on_render=lambda img, i=idx, n=p.name, pg=pno: q.put(("page_start", i, n, pg, img)))
+                f = done.get(pno)
+                if f is not None:  # 上次中斷前已經辨識好
+                    page_start(idx, p.name, pno, f.preview)
+                else:
+                    # 一頁出錯只標記這頁（需確認），其他頁照常辨識；辨識好的每頁馬上存，中斷後可以接著做
+                    f = core.safe_process_page(
+                        doc, pno, p.name,
+                        on_render=lambda img, i=idx, n=p.name, pg=pno: page_start(i, n, pg, img))
+                    if idx not in started:  # 連影像都轉不出來，沒送過 page_start
+                        page_start(idx, p.name, pno, f.preview)
+                    core.save_page_cache(key, f)
                 results.append(f)
                 finish(idx, f)
                 idx += 1
-            core.save_cached_forms(p, results)
+            core.save_cached_forms(p, results, key)
 
         unmatched = [it for it in (ledger or []) if not it.matched_by]
         q.put(("done", ledger, unmatched, core.ledger_self_check(ledger or []), register))
+    except core.OcrUnavailable as e:
+        q.put(("error", str(e)))
     except Exception:
         q.put(("error", traceback.format_exc()))
 
@@ -1171,13 +1193,16 @@ class App(tk.Tk):
             self.update_idletasks()
             out = self.write_report()
             reused = f"（{self.cached_pages} 頁沿用辨識）" if getattr(self, "cached_pages", 0) else ""
+            failed = sum(1 for f in self._forms() if f.error)
+            failed_txt = f"，{failed} 頁辨識失敗（已標成需確認，再執行一次會重試）" if failed else ""
             self.lbl_prog.configure(
-                text=f"完成 {self.done_pages} 頁{reused}，{fmt_secs(time.time() - self.t0)}，已產生報表")
+                text=f"完成 {self.done_pages} 頁{reused}，{fmt_secs(time.time() - self.t0)}，已產生報表{failed_txt}")
             self._finish_buttons()
             self._update_chips()
             self._update_action_buttons()
         elif kind == "stopped":
-            self.lbl_prog.configure(text=f"已停止（完成 {self.done_pages}/{self.total} 頁，未產生報表）")
+            self.lbl_prog.configure(
+                text=f"已停止（完成 {self.done_pages}/{self.total} 頁，未產生報表；辨識好的頁已保存，下次會接著做）")
             self.thread = None
             self._finish_buttons()
         elif kind == "error":
@@ -1259,10 +1284,10 @@ class App(tk.Tk):
             self.after_cancel(self._resize_job)
         self._resize_job = self.after(80, self._render)
 
-    def _show_placeholder(self):
+    def _show_placeholder(self, text=None):
         self.canvas.delete("all")
-        self.canvas.create_text(20, 20, anchor="nw", fill="#666", font=(UI_FONT, 12),
-                                text="按「① 開始檢查」或「④ 開始比對」後，這裡會顯示正在辨識的頁面，\n並用顏色標出讀到的欄位與比對結果。")
+        self.canvas.create_text(20, 20, anchor="nw", fill="#666", font=(UI_FONT, 12), text=text or
+                                "按「① 開始檢查」或「④ 開始比對」後，這裡會顯示正在辨識的頁面，\n並用顏色標出讀到的欄位與比對結果。")
         self._img_h = 0
 
     def _render(self):
@@ -1280,7 +1305,8 @@ class App(tk.Tk):
             running = True
         else:
             return
-        if img is None:
+        if img is None:  # 辨識失敗、連影像都轉不出來
+            self._show_placeholder("這一頁沒有預覽圖（掃描檔可能有問題），請看下方的說明。")
             return
         cw = max(200, self.canvas.winfo_width() - 4)
         self._zoom = cw / img.shape[1]
