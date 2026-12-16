@@ -13,6 +13,11 @@ import traceback
 from pathlib import Path
 from unittest import mock
 
+for _s in (sys.stdout, sys.stderr):  # Windows 主控台預設不是 UTF-8：中文訊息印不出來會當掉
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 WIN = sys.platform == "win32"
