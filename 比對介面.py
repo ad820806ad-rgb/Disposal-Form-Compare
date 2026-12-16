@@ -31,22 +31,46 @@ OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
 SKIPPED = core.SKIPPED
 ALL = (*core.STATUSES, *SKIPPED)
+# Apple 風格配色（接近 macOS 系統色）：淺灰底、白色卡片、系統藍只用在主要按鈕與目前位置，其他顏色只表示狀態
+BG_APP = "#f5f5f7"   # 視窗底色
+SURFACE = "#ffffff"  # 卡片
+TEXT = "#1d1d1f"
+TEXT2 = "#6e6e73"    # 次要文字
+SEP = "#e5e5ea"      # 分隔線、卡片邊框
+FILL = "#e9e9ee"     # 次要按鈕
+ACCENT = "#007aff"
+ACCENT_DOWN = "#0062cc"
+ACCENT_SOFT = "#e3eeff"  # 選取的列
+GREEN, RED, ORANGE, PURPLE = "#1f7a35", "#d70015", "#a84b00", "#8944ab"
+GREEN_DOT = "#34c759"
 # 已確認無誤、已修改和「一致」同樣用綠色，畫面比較單純；文字仍會標示狀態
-FG = {OK: "#1e7b34", DIFF: "#c0392b", CHECK: "#a86a00", CONFIRMED: "#1e7b34", FIXED: "#1e7b34", EXCLUDED: "#8a8a8a",
-      NOTREG: "#5b4a8a"}
-BG = {OK: "#e6f4ea", DIFF: "#fdecea", CHECK: "#fff4d6", CONFIRMED: "#e6f4ea", FIXED: "#e6f4ea", EXCLUDED: "#ededed",
-      NOTREG: "#eeeaf6", "running": "#eef3fb"}
-BOX_RGB = {OK: (46, 160, 67), DIFF: (220, 53, 69), CHECK: (230, 160, 0), CONFIRMED: (46, 160, 67), FIXED: (46, 160, 67)}
+FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#636366", NOTREG: PURPLE}
+BG = {OK: "#eaf7ee", DIFF: "#ffeceb", CHECK: "#fff3e2", CONFIRMED: "#eaf7ee", FIXED: "#eaf7ee", EXCLUDED: "#f2f2f7",
+      NOTREG: "#f5ecfa", "running": "#eef5ff"}
+# 清單、欄位表的列：沒問題的列維持白底，只有要處理的列上色，一眼就看到
+ROW_BG = {**BG, OK: SURFACE, CONFIRMED: SURFACE, FIXED: SURFACE}
+ROW_FG = {**FG, OK: TEXT, CONFIRMED: GREEN, FIXED: GREEN}
+BOX_RGB = {OK: (52, 199, 89), DIFF: (255, 59, 48), CHECK: (255, 149, 0), CONFIRMED: (52, 199, 89), FIXED: (52, 199, 89)}
 BOX_OK, BOX_EMPTY = "☑", "☐"  # 已修改欄的勾選框
 UI_FONT = "Microsoft JhengHei UI"
-CARD_BG = "#ffffff"
-ACCENT = "#2f6fd6"
-CARDS = [
-    ("① 第一輪檢查", "辨識需求單，和清冊比對。\n填錯的先改紙本；已報廢過的標「無法登錄」。"),
-    ("② 登錄系統", "複製登錄清單，到財產系統用書籤批次登錄；\n登錄不了的，把書籤的結果貼回來。"),
-    ("③ 下載減損單", "從財產系統下載物品減損單 PDF，\n放進減損單資料夾。"),
-    ("④ 第二輪比對", "和減損單、清冊比對，\n確認登錄進系統的都正確。"),
+# 步驟：（名稱、步驟條上的預設短字、說明）
+STEPS = [
+    ("第一輪檢查", "辨識、和清冊比對", "辨識需求單，和清冊比對。填錯的先改紙本；已報廢過的標「無法登錄」。"),
+    ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
+    ("下載減損單", "放進減損單資料夾", "從財產系統下載物品減損單 PDF，放進減損單資料夾。"),
+    ("第二輪比對", "和減損單、清冊比對", "和減損單、清冊比對，確認登錄進系統的都正確。"),
 ]
+
+
+class _Multi:
+    """同一個資訊顯示在好幾個地方（例如減損單資料夾的檔案數）：configure 一次全部更新。"""
+
+    def __init__(self, *widgets):
+        self.widgets = widgets
+
+    def configure(self, **kw):
+        for w in self.widgets:
+            w.configure(**kw)
 
 
 MIN_ZOOM, MAX_ZOOM = 0.5, 4.0   # 預覽圖 Ctrl+滾輪縮放範圍（相對符合寬度）
@@ -86,7 +110,7 @@ class Tooltip:
         self.tip = tk.Toplevel(self.w)
         self.tip.wm_overrideredirect(True)
         self.tip.geometry(f"+{self.w.winfo_rootx() + 8}+{self.w.winfo_rooty() + self.w.winfo_height() + 4}")
-        tk.Label(self.tip, text=text, bg="#ffffe0", relief="solid", bd=1, font=(UI_FONT, 9),
+        tk.Label(self.tip, text=text, bg=SURFACE, fg=TEXT, relief="solid", bd=1, font=(UI_FONT, 9),
                  justify="left", padx=6, pady=3).pack()
 
 
@@ -311,101 +335,199 @@ class App(tk.Tk):
         self.bind("<Control-0>", lambda e: self.reset_zoom())
 
     # ---------- 版面
-    def _build(self):
-        style = ttk.Style(self)
-        style.configure("Treeview", rowheight=26)
-        style.configure("Treeview.Heading", font=(UI_FONT, 10, "bold"))
-        style.configure("Accent.TButton", font=(UI_FONT, 11, "bold"))
-        style.configure("Big.TLabel", font=(UI_FONT, 11))
+    def _setup_style(self):
+        """Apple 風格：淺灰底、白色卡片、平的按鈕、系統藍只用在主要按鈕和目前位置。"""
+        self.configure(bg=BG_APP)
+        self.option_add("*Label.background", BG_APP)
+        self.option_add("*Label.foreground", TEXT)
+        st = ttk.Style(self)
+        st.theme_use("clam")  # Windows 原生主題不能改按鈕顏色
+        st.configure(".", background=BG_APP, foreground=TEXT, font=(UI_FONT, 10), bordercolor=SEP,
+                     lightcolor=BG_APP, darkcolor=BG_APP, troughcolor=SEP, focuscolor=BG_APP,
+                     selectbackground=ACCENT_SOFT, selectforeground=TEXT)
+        st.configure("TLabel", background=BG_APP, foreground=TEXT)
+        st.configure("Sub.TLabel", foreground=TEXT2)
 
-        # 資料夾：平常只顯示一列摘要；按「資料夾設定」才展開路徑（路徑很少改，不佔畫面）
+        def button(name, bg, fg, active, pressed, disabled_bg, disabled_fg, **kw):
+            st.configure(name, background=bg, foreground=fg, borderwidth=0, relief="flat", focusthickness=0,
+                         lightcolor=bg, darkcolor=bg, bordercolor=bg, **kw)
+            states = [("disabled", disabled_bg), ("pressed", pressed), ("active", active)]
+            st.map(name, background=states, lightcolor=states, darkcolor=states, bordercolor=states,
+                   foreground=[("disabled", disabled_fg)])
+
+        button("TButton", FILL, TEXT, "#dfdfe5", "#d4d4da", "#f0f0f3", "#b0b0b5", padding=(14, 6))
+        button("Accent.TButton", ACCENT, "#ffffff", "#1a86ff", ACCENT_DOWN, "#b8d6ff", "#ffffff",
+               padding=(16, 6), font=(UI_FONT, 10, "bold"))
+        button("Big.TButton", FILL, TEXT, "#dfdfe5", "#d4d4da", "#f0f0f3", "#b0b0b5",
+               padding=(16, 10), font=(UI_FONT, 11))
+        button("BigAccent.TButton", ACCENT, "#ffffff", "#1a86ff", ACCENT_DOWN, "#b8d6ff", "#ffffff",
+               padding=(16, 10), font=(UI_FONT, 11, "bold"))
+        button("Link.TButton", SURFACE, ACCENT, "#f2f7ff", "#e5f0ff", SURFACE, "#b0b0b5", padding=(8, 6))
+        # 分段切換（全部頁面／審核待處理）
+        st.configure("Seg.Toolbutton", background=FILL, foreground=TEXT2, padding=(16, 5), borderwidth=0,
+                     relief="flat", anchor="center", lightcolor=FILL, darkcolor=FILL, bordercolor=FILL,
+                     font=(UI_FONT, 10))
+        seg = [("selected", SURFACE), ("active", "#dfdfe5")]
+        st.map("Seg.Toolbutton", background=seg, lightcolor=seg, darkcolor=seg, bordercolor=seg,
+               foreground=[("disabled", "#b0b0b5"), ("selected", TEXT)], relief=[("selected", "flat")])
+
+        st.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT, rowheight=30,
+                     borderwidth=0, relief="flat", bordercolor=SEP, lightcolor=SURFACE, darkcolor=SURFACE)
+        st.map("Treeview", background=[("selected", ACCENT_SOFT)], foreground=[("selected", TEXT)])
+        st.configure("Treeview.Heading", background=SURFACE, foreground=TEXT2, font=(UI_FONT, 9, "bold"),
+                     relief="flat", borderwidth=0, padding=(6, 5), lightcolor=SURFACE, darkcolor=SURFACE,
+                     bordercolor=SEP)
+        st.map("Treeview.Heading", background=[("active", "#f5f5f7")])
+        st.configure("TNotebook", background=BG_APP, borderwidth=0, tabmargins=(0, 0, 0, 0),
+                     lightcolor=BG_APP, darkcolor=BG_APP, bordercolor=BG_APP)
+        st.configure("TNotebook.Tab", background=BG_APP, foreground=TEXT2, padding=(14, 6), borderwidth=0,
+                     lightcolor=BG_APP, darkcolor=BG_APP, bordercolor=BG_APP)
+        tab = [("selected", SURFACE)]
+        st.map("TNotebook.Tab", background=tab, lightcolor=tab, darkcolor=tab, bordercolor=tab,
+               foreground=[("selected", TEXT), ("disabled", "#b0b0b5")], padding=[("selected", (14, 6))],
+               expand=[("selected", (0, 0, 0, 0))])
+        st.configure("TEntry", fieldbackground=SURFACE, bordercolor="#d2d2d7", lightcolor=SURFACE,
+                     darkcolor=SURFACE, padding=(6, 4))
+        st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
+        for o in ("Vertical", "Horizontal"):
+            st.configure(f"{o}.TScrollbar", background="#d1d1d6", troughcolor=SURFACE, bordercolor=SURFACE,
+                         lightcolor="#d1d1d6", darkcolor="#d1d1d6", arrowcolor=TEXT2, gripcount=0, arrowsize=12)
+            st.map(f"{o}.TScrollbar", background=[("active", "#aeaeb2")])
+        st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor="#e5e5ea", bordercolor="#e5e5ea",
+                     lightcolor=ACCENT, darkcolor=ACCENT, thickness=6)
+        st.configure("TCheckbutton", background=BG_APP, foreground=TEXT, indicatorbackground=SURFACE,
+                     indicatorforeground=ACCENT)
+        st.map("TCheckbutton", background=[("active", BG_APP)])
+
+    def _build(self):
+        self._setup_style()
         self.var_forms = tk.StringVar(value=str(core.HERE / "需求單掃描"))
         self.var_register = tk.StringVar(value=str(core.HERE / "清冊"))
         self.var_ledger = tk.StringVar(value=str(core.HERE / "減損單"))
-        fold = ttk.Frame(self, padding=(12, 6, 12, 0))
-        fold.pack(fill="x")
-        self._fold_row = fold
-        self.lbl_forms_n = self._folder_chip(fold, "需求單掃描", self.var_forms)
-        self.lbl_register_n = self._folder_chip(fold, "清冊", self.var_register)
-        self.lbl_ledger_n = self._folder_chip(fold, "減損單", self.var_ledger)
-        self.btn_folders = ttk.Button(fold, text="資料夾設定 ▾", command=self._toggle_folders)
+
+        # 上方：程式名稱、步驟條、資料夾設定（白色標題列）
+        hdr = tk.Frame(self, bg=SURFACE)
+        hdr.pack(fill="x")
+        inner = tk.Frame(hdr, bg=SURFACE, padx=20, pady=10)
+        inner.pack(fill="x")
+        tk.Label(inner, text="報廢需求單比對", bg=SURFACE, font=(UI_FONT, 12, "bold")).pack(side="left", padx=(0, 28))
+        self.btn_folders = ttk.Button(inner, text="資料夾 ▾", command=self._toggle_folders)
         self.btn_folders.pack(side="right")
-        self.folder_grid = ttk.Frame(self, padding=(12, 4, 12, 0))
+        bar = tk.Frame(inner, bg=SURFACE)
+        bar.pack(side="left")
+        self.steps = []
+        for i, (title, short, desc) in enumerate(STEPS):
+            if i:
+                tk.Frame(bar, bg="#d1d1d6", height=2, width=32).pack(side="left", padx=12)
+            s = tk.Frame(bar, bg=SURFACE, cursor="hand2")
+            s.pack(side="left")
+            cv = tk.Canvas(s, width=28, height=28, bg=SURFACE, highlightthickness=0, cursor="hand2")
+            cv.pack(side="left", padx=(0, 8))
+            tx = tk.Frame(s, bg=SURFACE, cursor="hand2")
+            tx.pack(side="left")
+            t = tk.Label(tx, text=title, bg=SURFACE, font=(UI_FONT, 10, "bold"), anchor="w", cursor="hand2")
+            t.pack(anchor="w")
+            sub = tk.Label(tx, text=short, bg=SURFACE, fg=TEXT2, font=(UI_FONT, 9), anchor="w", cursor="hand2")
+            sub.pack(anchor="w")
+            for w in (s, cv, tx, t, sub):
+                w.bind("<Button-1>", lambda e, k=i: self._view_step(k))
+            Tooltip(s, desc)
+            self.steps.append(dict(cv=cv, title=t, sub=sub, short=short))
+        self._fold_row = tk.Frame(self, bg=SEP, height=1)
+        self._fold_row.pack(fill="x")
+        # 資料夾路徑（很少改）：按「資料夾」才展開
+        self.folder_grid = ttk.Frame(self, padding=(20, 8, 20, 0))
         self._path_row(self.folder_grid, 0, "需求單掃描資料夾", self.var_forms)
         self._path_row(self.folder_grid, 1, "清冊資料夾", self.var_register)
         self._path_row(self.folder_grid, 2, "減損單資料夾", self.var_ledger)
         self.folder_grid.columnconfigure(1, weight=1)
 
-        # 流程：四個步驟（精簡：標題＋按鈕一列、狀態一列；說明文字放在標題的滑鼠提示）
-        flow = ttk.Frame(self, padding=(12, 6, 12, 0))
-        flow.pack(fill="x")
-        self._flow_row = flow
-        self.cards = []
-        for i, (title, desc) in enumerate(CARDS):
-            if i:
-                ttk.Label(flow, text="➜", foreground="#999", font=(UI_FONT, 12)).grid(row=0, column=2 * i - 1, padx=4)
-            c = tk.Frame(flow, bg=CARD_BG, highlightthickness=2, highlightbackground="#d0d7e2", padx=8, pady=3)
-            c.grid(row=0, column=2 * i, sticky="nsew")
-            flow.columnconfigure(2 * i, weight=1, uniform="card")
-            line = tk.Frame(c, bg=CARD_BG)
-            line.pack(fill="x")
-            t = tk.Label(line, text=title, font=(UI_FONT, 11, "bold"), bg=CARD_BG, fg="#333", anchor="w", cursor="question_arrow")
-            t.pack(side="left")
-            Tooltip(t, desc)
-            b = tk.Frame(c, bg=CARD_BG)  # 寬的時候放在標題右邊，窄的時候換到標題下一行（_arrange_cards）
-            st = tk.Label(c, text="", font=(UI_FONT, 9), fg="#555", bg=CARD_BG, anchor="w", justify="left")
-            st.pack(fill="x", pady=(2, 0))
-            self.cards.append(dict(frame=c, title=t, btns=b, status=st, line=line))
-        self._cards_wide = None
-        flow.bind("<Configure>", lambda e: self._arrange_cards())
-        self.btn_round1 = ttk.Button(self.cards[0]["btns"], text="▶ 開始檢查", style="Accent.TButton",
-                                     command=lambda: self.start(True))
-        self.btn_round1.pack(side="left")
-        self.btn_copy = ttk.Button(self.cards[1]["btns"], text="複製登錄清單", command=self.copy_reg_list)
-        self.btn_copy.pack(side="left")
-        self.btn_paste = ttk.Button(self.cards[1]["btns"], text="貼上登錄結果…", command=self.paste_reg_results)
-        self.btn_paste.pack(side="left", padx=(4, 0))
-        ttk.Button(self.cards[2]["btns"], text="開啟減損單資料夾",
-                   command=lambda: self._open_folder(self.var_ledger)).pack(side="left")
-        self.btn_round2 = ttk.Button(self.cards[3]["btns"], text="▶ 開始比對", style="Accent.TButton",
-                                     command=lambda: self.start(False))
-        self.btn_round2.pack(side="left")
-        self._arrange_cards()
+        # 目前這一步：標題、說明、需要的資料、這一步的按鈕（其他步驟的按鈕不顯示）
+        wrap = self._step_wrap = ttk.Frame(self, padding=(20, 14, 20, 0))
+        wrap.pack(fill="x")
+        card = tk.Frame(wrap, bg=SURFACE, highlightthickness=1, highlightbackground=SEP)
+        card.pack(fill="x")
+        self.panels = []
+        for i, (title, _short, desc) in enumerate(STEPS):
+            p = tk.Frame(card, bg=SURFACE, padx=22, pady=14)
+            left = tk.Frame(p, bg=SURFACE)
+            left.pack(side="left", fill="x", expand=True)
+            tk.Label(left, text=f"步驟 {i + 1} / {len(STEPS)}", bg=SURFACE, fg=TEXT2, font=(UI_FONT, 9)).pack(anchor="w")
+            tk.Label(left, text=title, bg=SURFACE, font=(UI_FONT, 17, "bold")).pack(anchor="w")
+            tk.Label(left, text=desc, bg=SURFACE, fg=TEXT2, justify="left", anchor="w").pack(anchor="w", pady=(2, 0))
+            info = tk.Frame(left, bg=SURFACE)
+            info.pack(anchor="w", pady=(8, 0))
+            stl = tk.Label(info, text="", bg=SURFACE, fg=TEXT2, font=(UI_FONT, 10, "bold"), anchor="w")
+            stl.pack(side="left", padx=(0, 22))
+            btns = tk.Frame(p, bg=SURFACE)
+            btns.pack(side="right", anchor="center")
+            if i < len(STEPS) - 1:
+                ttk.Button(btns, text=f"下一步：{STEPS[i + 1][0]} ▶", style="Link.TButton", takefocus=0,
+                           command=lambda k=i + 1: self._view_step(k)).pack(side="right", padx=(10, 0))
+            self.panels.append(dict(frame=p, info=info, status=stl, btns=btns))
+        P = [pp["btns"] for pp in self.panels]
+        f_forms = self._folder_chip(self.panels[0]["info"], "需求單掃描", self.var_forms)
+        f_reg = self._folder_chip(self.panels[0]["info"], "清冊", self.var_register)
+        led = [self._folder_chip(self.panels[k]["info"], "減損單", self.var_ledger) for k in (2, 3)]
+        self.lbl_forms_n, self.lbl_register_n, self.lbl_ledger_n = f_forms, f_reg, _Multi(*led)
+        self.btn_round1 = ttk.Button(P[0], text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
+        self.btn_round1.pack(side="right", padx=(8, 0))
+        self.btn_review1 = ttk.Button(P[0], text="開始審核", style="Accent.TButton", command=self.enter_review)
+        self.btn_paste = ttk.Button(P[1], text="貼上登錄結果…", command=self.paste_reg_results)
+        self.btn_paste.pack(side="right", padx=(8, 0))
+        self.btn_copy = ttk.Button(P[1], text="複製登錄清單", style="Accent.TButton", command=self.copy_reg_list)
+        self.btn_copy.pack(side="right", padx=(8, 0))
+        ttk.Button(P[2], text="開啟減損單資料夾", style="Accent.TButton",
+                   command=lambda: self._open_folder(self.var_ledger)).pack(side="right", padx=(8, 0))
+        self.btn_round2 = ttk.Button(P[3], text="▶ 開始比對", style="Accent.TButton", command=lambda: self.start(False))
+        self.btn_round2.pack(side="right", padx=(8, 0))
+        self.btn_review2 = ttk.Button(P[3], text="開始審核", style="Accent.TButton", command=self.enter_review)
+        self._view, self._auto_cur = 0, None
 
-        # 進度：統計、進度條、進度文字、按鈕同一列
-        prog = ttk.Frame(self, padding=(12, 6, 12, 0))
+        # 結果列：切換「全部頁面／審核待處理」、統計（點了篩選）、進度、報表
+        prog = self._prog_row = ttk.Frame(self, padding=(20, 12, 20, 0))
         prog.pack(fill="x")
         line = ttk.Frame(prog)
         line.pack(fill="x")
+        self.var_mode = tk.StringVar(value="list")
+        self._in_review = False
+        seg = tk.Frame(line, bg=FILL, padx=2, pady=2)
+        seg.pack(side="left", padx=(0, 14))
+        self.rb_list = ttk.Radiobutton(seg, text="全部頁面", value="list", variable=self.var_mode,
+                                       style="Seg.Toolbutton", command=self._apply_mode, takefocus=0)
+        self.rb_list.pack(side="left")
+        self.rb_review = ttk.Radiobutton(seg, text="審核待處理", value="review", variable=self.var_mode,
+                                         style="Seg.Toolbutton", command=self._apply_mode, takefocus=0)
+        self.rb_review.pack(side="left")
+        Tooltip(self.rb_review, "一次看一頁待處理的需求單，處理完自動跳下一筆（Enter、Space、E、N、Tab 快速鍵）")
         # 排版優先順序：統計數字 → 按鈕 → 進度文字 → 進度條（視窗窄時後面的先被壓縮）
-        self.lbl_round = tk.Label(line, text="", font=(UI_FONT, 10, "bold"), fg=ACCENT)
+        self.lbl_round = tk.Label(line, text="", font=(UI_FONT, 10, "bold"), fg=TEXT2)
         self.lbl_round.pack(side="left", padx=(0, 8))
         Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：需求單和減損單、清冊比對")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
         for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, NOTREG, EXCLUDED):
-            c = tk.Label(line, text="", bg=BG[key], fg=FG[key], font=(UI_FONT, 10, "bold"), padx=8, pady=1,
+            c = tk.Label(line, text="", bg=BG[key], fg=FG[key], font=(UI_FONT, 10, "bold"), padx=10, pady=2,
                          cursor="hand2", bd=1, relief="flat")
-            c.pack(side="left", padx=(0, 5))
+            c.pack(side="left", padx=(0, 6))
             c.bind("<Button-1>", lambda e, k=key: self.set_filter(k))
             Tooltip(c, "點一下只顯示這一類的頁，再點一次顯示全部")
             self.chips[key] = c
-        self.btn_report = ttk.Button(line, text="開啟報表", command=self.open_report, state="disabled", width=16)
+        self.btn_report = ttk.Button(line, text="開啟報表", command=self.open_report, state="disabled", width=14)
         self.btn_report.pack(side="right")
         self.btn_stop = ttk.Button(line, text="■ 停止", command=self.stop, state="disabled", width=7)
-        self.btn_stop.pack(side="right", padx=4)
-        self.lbl_prog = ttk.Label(line, text="尚未開始", anchor="e")
+        self.btn_stop.pack(side="right", padx=6)
+        self.lbl_prog = ttk.Label(line, text="尚未開始", anchor="e", style="Sub.TLabel")
         self.lbl_prog.pack(side="right", padx=(10, 6))
         Tooltip(self.lbl_prog, lambda: self.lbl_prog.cget("text"))  # 視窗窄被截掉時可以看完整
         self._update_chips()
         self.pbar = ttk.Progressbar(line, mode="determinate", length=120)
         self.pbar.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-        # 主區：左清單、右預覽。分隔線看得見、可以拖，位置會記住（介面設定.json）
-        sash = dict(sashwidth=8, sashrelief="raised", bg="#c5cdd9", bd=0, opaqueresize=True)
+        # 主區：左清單、右預覽。分隔線可以拖，位置會記住（介面設定.json）
+        sash = dict(sashwidth=10, sashrelief="flat", bg=BG_APP, bd=0, opaqueresize=True)
         self.pw = pw = tk.PanedWindow(self, orient="horizontal", **sash)
-        pw.pack(fill="both", expand=True, padx=12, pady=(6, 12))
-
+        pw.pack(fill="both", expand=True, padx=20, pady=(12, 16))
         left = ttk.Notebook(pw)
         pw.add(left, minsize=300, stretch="always")
         self.nb = left
@@ -442,10 +564,10 @@ class App(tk.Tk):
         self.tree.heading("fix", anchor="center")
         self.tree.bind("<<TreeviewSelect>>", self._on_select_page)
         self.tree.bind("<Button-1>", self._on_tree_click)
-        self.tree.tag_configure("filehdr", background="#dde3ea", foreground="#333", font=(UI_FONT, 10, "bold"))
+        self.tree.tag_configure("filehdr", background="#ececf1", foreground=TEXT, font=(UI_FONT, 10, "bold"))
         self.tree.bind("<Button-3>", self._page_menu)
         for k in (*core.STATUSES, NOTREG, "running"):
-            self.tree.tag_configure(k, background=BG[k], foreground=FG.get(k, "#555"))
+            self.tree.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG.get(k, TEXT2))
         self.tree.tag_configure(EXCLUDED, background=BG[EXCLUDED], foreground=FG[EXCLUDED],
                                 font=(UI_FONT, 10, "overstrike"))  # 劃除線
         self.menu = tk.Menu(self, tearoff=False)
@@ -466,7 +588,7 @@ class App(tk.Tk):
         self.tree_self = self._make_tree(
             f3, [("file", "減損單", 150), ("page", "頁", 40), ("key", "編號-分號", 170), ("msg", "問題", 380)])
 
-        right = ttk.Frame(pw)
+        right = self.right_pane = ttk.Frame(pw)
         pw.add(right, minsize=420, stretch="always")
         head = ttk.Frame(right)  # 頁名、圖例、自動顯示同一列
         head.pack(fill="x", padx=(6, 0))
@@ -474,7 +596,7 @@ class App(tk.Tk):
         self.lbl_page.pack(side="left")
         self.var_follow = tk.BooleanVar(value=True)
         ttk.Checkbutton(head, text="自動顯示最新一頁", variable=self.var_follow).pack(side="right")
-        self.lbl_zoom = ttk.Label(head, text="", foreground="#555", cursor="hand2")
+        self.lbl_zoom = ttk.Label(head, text="", style="Sub.TLabel", cursor="hand2")
         self.lbl_zoom.pack(side="right", padx=(0, 10))
         self.lbl_zoom.bind("<Button-1>", lambda e: self.reset_zoom())
         Tooltip(self.lbl_zoom, "Ctrl+滾輪放大縮小預覽圖（以滑鼠位置為中心），Shift+滾輪左右捲動；\n點這裡或按 Ctrl+0 回到符合寬度")
@@ -491,7 +613,7 @@ class App(tk.Tk):
         vp.pack(fill="both", expand=True, pady=(4, 0), padx=(6, 0))
         cf = ttk.Frame(vp)
         vp.add(cf, minsize=120, stretch="always")
-        self.canvas = tk.Canvas(cf, bg="#d9d9d9", highlightthickness=0, cursor="hand2")
+        self.canvas = tk.Canvas(cf, bg="#e8e8ed", highlightthickness=0, cursor="hand2")
         sb = ttk.Scrollbar(cf, orient="vertical", command=self.canvas.yview)
         self.hsb = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)  # 放大時才顯示
         self.canvas.configure(yscrollcommand=sb.set, xscrollcommand=self.hsb.set)
@@ -505,11 +627,11 @@ class App(tk.Tk):
 
         df = ttk.Frame(vp)
         vp.add(df, minsize=170, stretch="always")
-        act = ttk.Frame(df)
-        act.pack(side="bottom", fill="x", pady=(4, 0))
+        act = self.act = ttk.Frame(df)
+        act.pack(side="bottom", fill="x", pady=(6, 0))
         r1 = ttk.Frame(act)
         r1.pack(fill="x")
-        ttk.Label(r1, text="程式判斷錯了：", width=13, foreground="#666").pack(side="left")
+        ttk.Label(r1, text="程式判斷錯了：", width=13, style="Sub.TLabel").pack(side="left")
         self.btn_mark_field = ttk.Button(r1, text="✔ 選取的欄位標記為無異常", command=lambda: self.mark_fields(True), state="disabled")
         self.btn_mark_field.pack(side="left")
         self.btn_mark_page = ttk.Button(r1, text="✔ 整頁標記為無異常", command=lambda: self.mark_page(True), state="disabled")
@@ -518,7 +640,7 @@ class App(tk.Tk):
         self.btn_unmark.pack(side="left")
         r2 = ttk.Frame(act)
         r2.pack(fill="x", pady=(4, 0))
-        ttk.Label(r2, text="這張需求單：", width=13, foreground="#666").pack(side="left")
+        ttk.Label(r2, text="這張需求單：", width=13, style="Sub.TLabel").pack(side="left")
         self.btn_fixed = ttk.Button(r2, text="☑ 已修改", command=self.toggle_fixed, state="disabled", width=12)
         self.btn_fixed.pack(side="left")
         self.btn_correct = ttk.Button(r2, text="✎ 更正編號／分號", command=self.correct_key, state="disabled")
@@ -528,8 +650,8 @@ class App(tk.Tk):
         self.btn_exclude = ttk.Button(r2, text="⊘ 抽除此頁", command=self.toggle_exclude, state="disabled", width=12)
         self.btn_exclude.pack(side="left", padx=4)
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
-        self.crop_box = tk.Frame(df, bg="#f4f6f9", highlightthickness=1, highlightbackground="#d0d7e2")
-        self.lbl_crop_title = tk.Label(self.crop_box, text="", bg="#f4f6f9", fg="#333", font=(UI_FONT, 10, "bold"),
+        self.crop_box = tk.Frame(df, bg=SURFACE, highlightthickness=1, highlightbackground=SEP)
+        self.lbl_crop_title = tk.Label(self.crop_box, text="", bg=SURFACE, fg=TEXT, font=(UI_FONT, 10, "bold"),
                                        anchor="nw", justify="left", width=10)
         self.lbl_crop_title.pack(side="left", fill="y", padx=(6, 4), pady=4)
         self.lbl_crop_img = tk.Label(self.crop_box, bg="#ffffff", bd=0)
@@ -538,13 +660,14 @@ class App(tk.Tk):
             df, [("field", "欄位", 110), ("form", "需求單（辨識）", 170), ("ledger", "減損單", 150), ("reg", "清冊", 150), ("res", "結果", 115), ("why", "說明", 300)],
             selectmode="extended")
         for k in ALL:
-            self.tree_f.tag_configure(k, background=BG[k], foreground=FG[k])
+            self.tree_f.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG[k])
         self.tree_f.bind("<<TreeviewSelect>>", self._on_select_field)
         self._show_placeholder()
         self._update_cards()
         self._layout = self._load_layout()
         if self._layout.get("folders_open"):
             self._toggle_folders()
+        self._build_review()
         self.after(300, self._restore_sashes)
 
     def _path_row(self, parent, r, label, var):
@@ -558,41 +681,238 @@ class App(tk.Tk):
 
     def _folder_chip(self, parent, name, var):
         """資料夾摘要：「名稱：N 個檔案」。滑鼠停著顯示完整路徑，點一下開啟資料夾。回傳顯示檔案數的標籤。"""
-        box = ttk.Frame(parent)
-        box.pack(side="left", padx=(0, 22))
-        ttk.Label(box, text=name + "：", foreground="#666").pack(side="left")
-        n = ttk.Label(box, text="", cursor="hand2")
+        box = tk.Frame(parent, bg=SURFACE)
+        box.pack(side="left", padx=(0, 22), before=parent.winfo_children()[0])
+        tk.Label(box, text=name + "：", bg=SURFACE, fg=TEXT2).pack(side="left")
+        n = tk.Label(box, text="", bg=SURFACE, cursor="hand2")
         n.pack(side="left")
         n.bind("<Button-1>", lambda e: self._open_folder(var))
-        Tooltip(n, lambda: f"{var.get()}\n（點一下開啟資料夾；要換資料夾請按右邊「資料夾設定」）")
+        Tooltip(n, lambda: f"{var.get()}\n（點一下開啟資料夾；要換資料夾請按右上「資料夾」）")
         return n
-
-    def _arrange_cards(self):
-        """步驟卡片：放得下就「標題＋按鈕」同一列；視窗窄時按鈕換到標題下一行，避免按鈕被截掉。"""
-        flow = self._flow_row
-        if not hasattr(self, "btn_round2"):
-            return
-        avail = (flow.winfo_width() - 110) / 4  # 扣掉箭頭與邊距
-        need = max(c["title"].winfo_reqwidth() + c["btns"].winfo_reqwidth() + 32 for c in self.cards)
-        wide = flow.winfo_width() <= 1 or need <= avail
-        if wide == self._cards_wide:
-            return
-        self._cards_wide = wide
-        self.btn_paste.configure(text="貼上登錄結果…" if wide else "貼上結果…")
-        for c in self.cards:
-            c["btns"].pack_forget()
-            if wide:
-                c["btns"].pack(in_=c["line"], side="left", padx=(8, 0))
-            else:
-                c["btns"].pack(anchor="w", pady=(3, 0), before=c["status"])
 
     def _toggle_folders(self):
         if self.folder_grid.winfo_ismapped():
             self.folder_grid.pack_forget()
-            self.btn_folders.configure(text="資料夾設定 ▾")
+            self.btn_folders.configure(text="資料夾 ▾")
         else:
             self.folder_grid.pack(fill="x", after=self._fold_row)
-            self.btn_folders.configure(text="資料夾設定 ▴")
+            self.btn_folders.configure(text="資料夾 ▴")
+
+    def _build_review(self):
+        """審核模式右邊的面板：一次一頁，主要動作做大按鈕＋快速鍵，做完自動跳下一筆。"""
+        rp = self.review_panel = tk.Frame(self.pw, bg=SURFACE, padx=20, pady=18,
+                                          highlightthickness=1, highlightbackground=SEP)
+        top = tk.Frame(rp, bg=SURFACE)
+        top.pack(fill="x")
+        tk.Label(top, text="審核待處理", bg=SURFACE, font=(UI_FONT, 12, "bold")).pack(side="left")
+        self.lbl_rv_count = tk.Label(top, text="", bg=SURFACE, fg=TEXT2)
+        self.lbl_rv_count.pack(side="right")
+        self.rv_bar = ttk.Progressbar(rp, mode="determinate")
+        self.rv_bar.pack(fill="x", pady=(8, 18))
+        self.lbl_rv_key = tk.Label(rp, text="", bg=SURFACE, font=("Consolas", 18, "bold"), anchor="w")
+        self.lbl_rv_key.pack(anchor="w")
+        self.lbl_rv_badge = tk.Label(rp, text="", bg=SURFACE, font=(UI_FONT, 9, "bold"), padx=8, pady=1)
+        self.lbl_rv_badge.pack(anchor="w", pady=(4, 0))
+        self.lbl_rv_where = tk.Label(rp, text="", bg=SURFACE, fg=TEXT2, anchor="w", justify="left", wraplength=360)
+        self.lbl_rv_where.pack(anchor="w", pady=(6, 12), fill="x")
+        self.rv_issues = tk.Frame(rp, bg=SURFACE)
+        self.rv_issues.pack(fill="x")
+        tk.Frame(rp, bg=SURFACE).pack(fill="both", expand=True)
+        self.lbl_rv_hint = tk.Label(rp, text="處理完會自動跳到下一筆", bg=SURFACE, fg=TEXT2, anchor="w")
+        self.lbl_rv_hint.pack(anchor="w", pady=(10, 0))
+        self.rv_btns = {}
+        for key, text, style, cmd in (
+                ("fixed", "紙本已改好　（Enter）", "BigAccent.TButton", self.rv_fixed),
+                ("ok", "程式判斷錯，這頁沒問題　（Space）", "Big.TButton", self.rv_ok),
+                ("correct", "更正編號／分號…　（E）", "Big.TButton", self.correct_key),
+                ("notreg", "系統無法登錄　（N）", "Big.TButton", self.rv_notreg)):
+            b = ttk.Button(rp, text=text, style=style, command=cmd, takefocus=0)
+            b.pack(fill="x", pady=(6, 0))
+            self.rv_btns[key] = b
+        nav = tk.Frame(rp, bg=SURFACE)
+        nav.pack(fill="x", pady=(12, 0))
+        self.rv_btns["prev"] = ttk.Button(nav, text="◀ 上一筆", takefocus=0, command=lambda: self.goto_pending(-1))
+        self.rv_btns["prev"].pack(side="left")
+        self.rv_btns["skip"] = ttk.Button(nav, text="略過 ▶（Tab）", takefocus=0, command=lambda: self.goto_pending(1))
+        self.rv_btns["skip"].pack(side="left", padx=6)
+        ttk.Button(nav, text="回到全部頁面（Esc）", style="Link.TButton", takefocus=0,
+                   command=self.exit_review).pack(side="right")
+        for key in ("fixed", "ok", "correct", "notreg"):
+            Tooltip(self.rv_btns[key], {
+                "fixed": "需求單確實填錯，紙本已經改正（＝已修改）",
+                "ok": "程式讀錯或判斷錯了，這頁其實沒問題（＝整頁標記為無異常）",
+                "correct": "編號或分號讀錯、寫錯：改成正確的，馬上重新比對",
+                "notreg": "財產系統登錄不了（多半之前報廢過）：不列入比對",
+            }[key])
+        # 審核模式的快速鍵（只在主視窗；對話框、搜尋框裡不會觸發）
+        for seq, fn in (("<Return>", self.rv_fixed), ("<KP_Enter>", self.rv_fixed), ("<space>", self.rv_ok),
+                        ("<KeyPress-e>", self.correct_key), ("<KeyPress-E>", self.correct_key),
+                        ("<KeyPress-n>", self.rv_notreg), ("<KeyPress-N>", self.rv_notreg),
+                        ("<Tab>", lambda: self.goto_pending(1)), ("<Escape>", self.exit_review)):
+            self.bind(seq, lambda e, fn=fn: self._rv_key(e, fn))
+
+    # ---------- 審核模式（一次一頁）
+    def _can_review(self):
+        return self.final is not None and not self._running() and bool(self.results)
+
+    def enter_review(self):
+        self.var_mode.set("review")
+        self._apply_mode()
+
+    def exit_review(self):
+        self.var_mode.set("list")
+        self._apply_mode()
+
+    def _apply_mode(self):
+        review = self.var_mode.get() == "review"
+        if review == self._in_review:
+            return
+        if review and not self._can_review():
+            self.var_mode.set("list")
+            return
+        w = max(1, self.pw.winfo_width())
+        if review:
+            try:
+                self._split_h = round(self.pw.sash_coord(0)[0] / w, 4)  # 記住清單模式的分隔線
+            except tk.TclError:
+                pass
+            self.pw.forget(self.nb)
+            self.pw.add(self.review_panel, minsize=380, stretch="never", width=440)
+            self.act.pack_forget()
+            self._step_wrap.pack_forget()  # 審核時專心看需求單：步驟說明先收起來
+            self._in_review = True
+            self._review_set = {i for i in self.results if self._row_status(i) in (DIFF, CHECK)}
+            self.after_idle(lambda: self.pw.sash_place(0, max(400, self.pw.winfo_width() - 450), 0))
+            if self._pending() and (self.shown is None or self._row_status(self.shown) not in (DIFF, CHECK)):
+                self.goto_pending(1)
+            else:
+                self._show(self.shown)
+            self.canvas.focus_set()
+        else:
+            self.pw.forget(self.review_panel)
+            self.pw.add(self.nb, before=self.right_pane, minsize=300, stretch="always")
+            self.act.pack(side="bottom", fill="x", pady=(6, 0), before=self.tree_f.scrollbar)
+            self._step_wrap.pack(fill="x", before=self._prog_row)
+            self._in_review = False
+            frac = getattr(self, "_split_h", 0.42)
+            self.after_idle(lambda: self.pw.sash_place(0, int(self.pw.winfo_width() * frac), 0))
+            if self.shown is not None and self._is_listed(str(self.shown)):
+                self.tree.see(str(self.shown))
+        self._update_cards()
+
+    def _rv_key(self, e, fn):
+        if not self._in_review or isinstance(e.widget, (ttk.Entry, tk.Entry)):
+            return None
+        fn()
+        return "break"
+
+    def _rv_pending_now(self):
+        return self.shown in self.results and self._row_status(self.shown) in (DIFF, CHECK)
+
+    def _rv_next(self):
+        if self._pending():
+            self.goto_pending(1)
+        else:
+            self._update_review_panel()
+
+    def rv_fixed(self):
+        if not self._rv_pending_now():
+            return
+        if core.can_fix(self._eff(self.shown)[0]):
+            self.toggle_fixed()
+        self._rv_next()
+
+    def rv_ok(self):
+        if not self._rv_pending_now():
+            return
+        self.mark_page(True)
+        self._rv_next()
+
+    def rv_notreg(self):
+        if not self._rv_pending_now():
+            return
+        self.toggle_notreg()
+        self._rv_next()
+
+    def _update_review_panel(self):
+        if not self._in_review:
+            return
+        pend = [i for i in sorted(self.results) if self._row_status(i) in (DIFF, CHECK)]
+        self._review_set |= set(pend)
+        total = len(self._review_set)
+        done = total - len(pend)
+        self.lbl_rv_count.configure(text=f"已處理 {done} / {total}")
+        self.rv_bar.configure(maximum=max(1, total), value=done if total else 1)
+        for w in self.rv_issues.winfo_children():
+            w.destroy()
+        cur = self.shown if self.shown in self.results else None
+        if not pend:
+            self.lbl_rv_key.configure(text="全部處理完了 ✓", font=(UI_FONT, 17, "bold"))
+            self.lbl_rv_badge.configure(text="", bg=SURFACE)
+            nxt = "到步驟「登錄系統」複製登錄清單。" if self.first_round else "按上方「開啟報表」看比對結果。"
+            self.lbl_rv_where.configure(text="沒有不一致、需確認的頁了。\n" + nxt)
+            ttk.Button(self.rv_issues, text="回到全部頁面", style="Accent.TButton", takefocus=0,
+                       command=self.exit_review).pack(anchor="w")
+            for b in self.rv_btns.values():
+                b.configure(state="disabled")
+            return
+        if cur is None:
+            return
+        (f, item, res, note), det = self._eff(cur)
+        self.lbl_rv_key.configure(text=f.key if f.ok and f.key else "（沒讀到編號）", font=("Consolas", 18, "bold"))
+        self.lbl_rv_badge.configure(text=res, bg=BG[res], fg=FG[res])
+        name = f.values.get("名稱", "") if f.ok else ""
+        where = f"{f.file}　第 {f.page} 頁" + (f"\n{name}" if name else "")
+        if item:
+            where += f"\n↔ 減損單第 {item.page} 頁"
+        self.lbl_rv_where.configure(text=where)
+        probs = [d for d in det if d[5] in (DIFF, CHECK)]
+        for d in probs[:4]:
+            fname, fv, lv, r, why = d[2:7]
+            rv = d[7] if len(d) > 7 else None
+            box = tk.Frame(self.rv_issues, bg=BG[r], padx=12, pady=8)
+            box.pack(fill="x", pady=(0, 6))
+            tk.Label(box, text=f"{fname}　{r}", bg=BG[r], fg=FG[r], font=(UI_FONT, 10, "bold"), anchor="w").pack(anchor="w")
+            vals = [f"需求單　{fv or '—'}"]
+            if not self.first_round:
+                vals.append(f"減損單　{'—' if lv is None else lv}")
+            vals.append(f"清冊　　{'—' if rv is None else rv}")
+            tk.Label(box, text="\n".join(vals), bg=BG[r], font=("Consolas", 10), anchor="w", justify="left").pack(anchor="w")
+            if why:
+                tk.Label(box, text=why, bg=BG[r], fg=TEXT2, anchor="w", justify="left", wraplength=340).pack(anchor="w")
+        if len(probs) > 4:
+            tk.Label(self.rv_issues, text=f"還有 {len(probs) - 4} 個欄位，請看下方欄位表", bg=SURFACE, fg=TEXT2).pack(anchor="w")
+        if not probs and note:
+            tk.Label(self.rv_issues, text=note, bg=BG[res], fg=FG[res], padx=12, pady=8, anchor="w", justify="left",
+                     wraplength=340).pack(fill="x")
+        pending_now = res in (DIFF, CHECK)
+        idle = self.final is not None and not self._running()
+        self.rv_btns["fixed"].configure(state="normal" if pending_now and core.can_fix(self._eff(cur)[0]) else "disabled")
+        self.rv_btns["ok"].configure(state="normal" if pending_now else "disabled")
+        self.rv_btns["notreg"].configure(state="normal" if pending_now and idle else "disabled")
+        self.rv_btns["correct"].configure(state="normal" if idle and f.ok and res != EXCLUDED else "disabled")
+        self.rv_btns["prev"].configure(state="normal")
+        self.rv_btns["skip"].configure(state="normal" if len(pend) > 1 or not pending_now else "disabled")
+
+    # ---------- 步驟條
+    def _view_step(self, k):
+        self._view = k
+        self._update_cards()
+
+    def _draw_step(self, i, state, viewed):
+        s = self.steps[i]
+        cv = s["cv"]
+        cv.delete("all")
+        if state == "done":
+            cv.create_oval(2, 2, 26, 26, fill=GREEN_DOT, outline="")
+            cv.create_text(14, 14, text="✓", fill="#ffffff", font=(UI_FONT, 10, "bold"))
+        elif state == "cur":
+            cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
+            cv.create_text(14, 14, text=str(i + 1), fill="#ffffff", font=(UI_FONT, 10, "bold"))
+        else:
+            cv.create_oval(2, 2, 26, 26, fill=SURFACE, outline="#c7c7cc", width=1.5)
+            cv.create_text(14, 14, text=str(i + 1), fill=TEXT2, font=(UI_FONT, 10, "bold"))
+        s["title"].configure(fg=ACCENT if viewed else (TEXT if state != "todo" else TEXT2))
 
     # ---------- 版面記憶（分隔線位置）
     def _load_layout(self):
@@ -606,7 +926,8 @@ class App(tk.Tk):
             w, h = self.pw.winfo_width(), self.vp.winfo_height()
             if w < 100 or h < 100:
                 return
-            data = {"split_h": round(self.pw.sash_coord(0)[0] / w, 4),
+            split = self._split_h if self._in_review else round(self.pw.sash_coord(0)[0] / w, 4)
+            data = {"split_h": split,
                     "split_v": round(self.vp.sash_coord(0)[1] / h, 4),
                     "folders_open": bool(self.folder_grid.winfo_ismapped())}
             (core.HERE / LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -654,9 +975,9 @@ class App(tk.Tk):
     def _refresh_counts_of_inputs(self):
         for var, lbl in ((self.var_forms, self.lbl_forms_n), (self.var_ledger, self.lbl_ledger_n)):
             n = len(self._pdfs(var.get()))
-            lbl.configure(text=f"{n} 個 PDF", foreground="#555" if n else "#c0392b")
+            lbl.configure(text=f"{n} 個 PDF", foreground=TEXT if n else RED)
         self._preload_register()
-        if hasattr(self, "cards"):
+        if hasattr(self, "panels"):
             self._update_cards()
 
     # ---------- 清冊預先載入
@@ -680,20 +1001,20 @@ class App(tk.Tk):
     def _show_register_state(self, ld, files):
         n = len(files)
         if not n:
-            text, color = "沒有清冊", "#c0392b"
+            text, color = "沒有清冊", RED
         elif ld is None or not ld.done.is_set():
-            text, color = f"{n} 個 Excel，載入中…", "#555"
+            text, color = f"{n} 個 Excel，載入中…", TEXT2
         elif ld.error is not None:
-            text, color = f"{n} 個 Excel，讀取失敗", "#c0392b"
+            text, color = f"{n} 個 Excel，讀取失敗", RED
         else:
-            text, color = f"{n} 個 Excel，已載入 {len(ld.value or []):,} 筆", "#2b7a3d"
+            text, color = f"{n} 個 Excel，已載入 {len(ld.value or []):,} 筆", GREEN
         self.lbl_register_n.configure(text=text, foreground=color)
 
     def _on_register_loaded(self, key, error):
         ld = self.reg_cache.current()
         files = self._pdfs(self.var_register.get(), core.REGISTER_EXTS)
         if ld is None and error is not None and RegisterCache.signature(files) == key:
-            self.lbl_register_n.configure(text=f"{len(files)} 個 Excel，讀取失敗", foreground="#c0392b")
+            self.lbl_register_n.configure(text=f"{len(files)} 個 Excel，讀取失敗", foreground=RED)
             if not self._running():  # 比對中的錯誤由比對那邊顯示
                 messagebox.showerror("清冊讀取失敗", f"清冊讀不了，請確認檔案：\n{error}")
             return
@@ -705,7 +1026,7 @@ class App(tk.Tk):
         if event.widget is self and not self._running():
             self._preload_register()
 
-    # ---------- 流程卡片
+    # ---------- 步驟
     def _pending(self):
         return sum(1 for row, _ in self._all_eff() if row[2] in (DIFF, CHECK))
 
@@ -718,25 +1039,31 @@ class App(tk.Tk):
         active = sum(1 for r in effs if r[2] not in SKIPPED)
         pending = sum(1 for r in effs if r[2] in (DIFF, CHECK))
         notreg = sum(1 for r in effs if r[2] == NOTREG)
-        done_txt = (f"完成：{active} 頁，還有 {pending} 頁待處理" if pending else f"完成：{active} 頁都沒問題") + \
+        done_txt = (f"完成：{active} 頁，還有 {pending} 頁待處理" if pending else f"完成：{active} 頁都沒問題 ✓") + \
             (f"（另有無法登錄 {notreg} 頁）" if notreg else "")
 
-        # 每張卡片的狀態文字
+        # 每一步的狀態文字：st 放在步驟面板，sub 是步驟條上的短字
         st = ["", "", "", ""]
+        sub = [s[1] for s in STEPS]
         if running:
-            st[0 if self.first_round else 3] = "進行中…"
+            k = 0 if self.first_round else 3
+            st[k], sub[k] = "進行中…", "進行中…"
         if have and self.first_round:
             st[0] = done_txt
+            sub[0] = f"待處理 {pending} 頁" if pending else "完成 ✓"
             ready = len(core.registration_list(effs, self.final[3])[1])
             st[1] = f"可登錄 {ready} 頁" + (f"｜無法登錄 {notreg} 頁" if notreg else "") + ("｜清單已複製" if self.copied else "")
+            sub[1] = "清單已複製" if self.copied else f"可登錄 {ready} 頁"
         elif not running and not have:
             st[0] = "需要：需求單掃描、清冊" if not n_reg else ""
             st[1] = "先完成第一輪檢查"
-        st[2] = f"資料夾內有 {n_ledger} 個 PDF" if n_ledger else "資料夾內還沒有減損單"
+        st[2] = "" if n_ledger else "資料夾內還沒有減損單"
+        sub[2] = f"減損單 {n_ledger} 個 PDF" if n_ledger else "還沒有減損單"
         if have and not self.first_round:
             st[3] = done_txt
+            sub[3] = f"待處理 {pending} 頁" if pending else "完成 ✓"
 
-        # 目前該做哪一步（框成藍色）
+        # 目前該做哪一步（藍色圓圈）
         if running:
             cur = 0 if self.first_round else 3
         elif not have:
@@ -749,12 +1076,22 @@ class App(tk.Tk):
             cur = 1
         else:
             cur = 3 if n_ledger else 2
-        for i, c in enumerate(self.cards):
-            on = i == cur
-            c["frame"].configure(highlightbackground=ACCENT if on else "#d0d7e2")
-            c["title"].configure(fg=ACCENT if on else "#333")
+        if cur != self._auto_cur:  # 該做的步驟變了：面板跟著切過去
+            self._auto_cur = cur
+            self._view = cur
+        finished = have and not self.first_round and not pending and not running
+        for i, s in enumerate(self.steps):
+            state = "done" if i < cur or (finished and i == cur) else ("cur" if i == cur else "todo")
+            self._draw_step(i, state, i == self._view)
+            s["sub"].configure(text=sub[i], fg=RED if "待處理" in sub[i] or sub[i].startswith("還沒有") else TEXT2)
+        for i, p in enumerate(self.panels):
+            if i == self._view:
+                if not p["frame"].winfo_manager():
+                    p["frame"].pack(fill="x")
+            elif p["frame"].winfo_manager():
+                p["frame"].pack_forget()
             warn = st[i].startswith(("需要", "資料夾內還沒有")) or "待處理" in st[i]
-            c["status"].configure(text=st[i], fg="#c0392b" if warn else "#555")
+            p["status"].configure(text=st[i], fg=RED if warn else (GREEN if "✓" in st[i] else TEXT2))
 
         can_run = "disabled" if running else "normal"
         self.btn_round1.configure(state=can_run)
@@ -762,6 +1099,21 @@ class App(tk.Tk):
         ok1 = have and self.first_round and not running
         self.btn_copy.configure(state="normal" if ok1 else "disabled")
         self.btn_paste.configure(state="normal" if have and not running else "disabled")
+        # 有待處理時「開始審核」是主要按鈕，重新檢查變成次要
+        for k, (btn_run, btn_rv, first) in enumerate(((self.btn_round1, self.btn_review1, True),
+                                                       (self.btn_round2, self.btn_review2, False))):
+            show_rv = have and not running and self.first_round == first and pending > 0
+            if show_rv:
+                btn_rv.configure(text=f"開始審核（{pending} 頁）")
+                if not btn_rv.winfo_manager():
+                    btn_rv.pack(side="right", padx=(8, 0), before=btn_run)
+            elif btn_rv.winfo_manager():
+                btn_rv.pack_forget()
+            redo = have and self.first_round == first
+            btn_run.configure(style="TButton" if show_rv else "Accent.TButton",
+                              text=("重新檢查" if first else "重新比對") if redo else ("▶ 開始檢查" if first else "▶ 開始比對"))
+        self.rb_review.configure(state="normal" if self._can_review() else "disabled",
+                                 text=f"審核待處理（{pending}）" if have and pending else "審核待處理")
 
     # ---------- 結果（套用人工確認後）
     def _eff(self, idx):
@@ -784,19 +1136,21 @@ class App(tk.Tk):
         counts = {k: 0 for k in ALL}
         for (row, _det) in self._all_eff():
             counts[row[2]] += 1
-        for k, lb in self.chips.items():
+        chips = list(self.chips.items())
+        for n, (k, lb) in enumerate(chips):
             lb.configure(text=f"{k} {counts[k]}")
-            if k in SKIPPED and not counts[k]:
+            if k in (*SKIPPED, CONFIRMED, FIXED) and not counts[k]:
                 lb.pack_forget()  # 沒有的就不顯示，畫面比較乾淨
-            elif not lb.winfo_ismapped() and k in SKIPPED:
-                nxt = getattr(self, "btn_report", None)  # 放回統計數字那一段（排版優先）
-                lb.pack(side="left", padx=(0, 5), **({"before": nxt} if nxt is not None else {}))
+            elif not lb.winfo_manager() and k in (*SKIPPED, CONFIRMED, FIXED):
+                # 放回統計數字那一段：排在後面第一個有顯示的數字前面（排版優先）
+                nxt = next((c for _k, c in chips[n + 1:] if c.winfo_manager()), getattr(self, "btn_report", None))
+                lb.pack(side="left", padx=(0, 6), **({"before": nxt} if nxt is not None else {}))
             lb.configure(relief="solid" if self._filter == k else "flat")
         pending = counts[DIFF] + counts[CHECK]
         if hasattr(self, "btn_next"):
             self.btn_next.configure(text=f"下一筆待處理（{pending}）▶" if pending else "沒有待處理 ✓")
         self._apply_filter()
-        if hasattr(self, "cards"):
+        if hasattr(self, "panels"):
             self._update_cards()
 
     # ---------- 動作
@@ -813,6 +1167,7 @@ class App(tk.Tk):
         if not first_round and not ledger:
             messagebox.showwarning("缺少減損單", "請先從財產系統下載物品減損單 PDF，放進「減損單」資料夾。")
             return
+        self.exit_review()  # 執行中看的是正在辨識的頁
         for tv in (self.tree, self.tree_un, self.tree_self, self.tree_f):
             tv.delete(*tv.get_children())
         self.tree.delete(*[i for i in self._row_order if self.tree.exists(i)])  # 篩選時被藏起來的列
@@ -917,7 +1272,7 @@ class App(tk.Tk):
         n_lines = text.count("\n")
         ttk.Label(frm, text=f"已複製 {len(included)} 頁（{n_lines} 行）到剪貼簿" + (f"，類別：{kind}" if kind else ""),
                   font=(UI_FONT, 11, "bold")).pack(anchor="w")
-        ttk.Label(frm, foreground="#555", justify="left", text=(
+        ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "到財產系統的報廢頁面點「報廢批次登錄」書籤，貼上清單後開始批次登錄（同一編號、分號相連的會合併成一行）。\n"
             "登錄不了的品項，按書籤的「複製結果」，再回來按「貼上登錄結果…」。")).pack(anchor="w", pady=(2, 6))
         box = tk.Text(frm, height=min(14, n_lines + 2), width=60, font=("Consolas", 10))
@@ -945,7 +1300,7 @@ class App(tk.Tk):
         frm = ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
         ttk.Label(frm, text="系統登錄不了的品項，會標成「無法登錄」，不列入比對", font=(UI_FONT, 11, "bold")).pack(anchor="w")
-        ttk.Label(frm, foreground="#555", justify="left", text=(
+        ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "書籤登錄完按「複製結果」，貼在下面（Ctrl+V）。\n"
             "也可以自己打登錄不了的清單，一行一筆：編號 分號 原因（原因可省略），例如：5010101-01 123 已報廢")
                   ).pack(anchor="w", pady=(2, 6))
@@ -1059,7 +1414,7 @@ class App(tk.Tk):
         frm = ttk.Frame(dlg, padding=16)
         frm.pack()
         ttk.Label(frm, text=f"{f.file} 第{f.page}頁", font=(UI_FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(frm, text=f"原辨識：{orig['編號']}　{orig['分號']}", foreground="#666").grid(
+        ttk.Label(frm, text=f"原辨識：{orig['編號']}　{orig['分號']}", style="Sub.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
         vars_ = {}
         for r, k in enumerate(("編號", "分號"), 2):
@@ -1068,7 +1423,7 @@ class App(tk.Tk):
             e = ttk.Entry(frm, textvariable=v, width=28, font=("Consolas", 11))
             e.grid(row=r, column=1, sticky="w", padx=(8, 0), pady=3)
             vars_[k] = (v, e)
-        ttk.Label(frm, foreground="#555", justify="left", text=(
+        ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "辨識錯了、紙本上的編號已經改正，或程式撈到別件的清冊資料時使用。\n"
             "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查減損單和清冊，\n"
             "不會再自動猜別的編號。要恢復自動判斷，按「還原成辨識值」。")).grid(
@@ -1205,6 +1560,7 @@ class App(tk.Tk):
         eff = self._eff(self.shown)[0] if has else None
         self.btn_fixed.configure(text="☐ 取消已修改" if eff and eff[2] == FIXED else "☑ 已修改",
                                  state="normal" if eff and core.can_fix(eff) else "disabled")
+        self._update_review_panel()
 
     # ---------- 進度事件
     def _poll(self):
@@ -1352,6 +1708,11 @@ class App(tk.Tk):
                     self.tree_f.selection_add(iid)
             if not det:
                 self.tree_f.insert("", "end", values=("（整頁）", "", "", "", res, note), tags=(res,))
+            elif self._in_review and not keep_fields:  # 審核時先選第一個有問題的欄位：顯示放大的掃描圖
+                first = next((i for i in self.tree_f.get_children()
+                              if self.tree_f.item(i, "tags")[0] in (DIFF, CHECK)), None)
+                if first:
+                    self.tree_f.selection_set(first)
         elif idx in self.raw_pages:
             name, pno, _ = self.raw_pages[idx]
             self.lbl_page.configure(text=f"{name} 第{pno}頁　辨識中…", foreground=ACCENT)
@@ -1366,8 +1727,8 @@ class App(tk.Tk):
 
     def _show_placeholder(self, text=None):
         self.canvas.delete("all")
-        self.canvas.create_text(20, 20, anchor="nw", fill="#666", font=(UI_FONT, 12), text=text or
-                                "按「① 開始檢查」或「④ 開始比對」後，這裡會顯示正在辨識的頁面，\n並用顏色標出讀到的欄位與比對結果。")
+        self.canvas.create_text(20, 20, anchor="nw", fill=TEXT2, font=(UI_FONT, 12), text=text or
+                                "按上方的「開始檢查」或「開始比對」後，這裡會顯示正在辨識的頁面，\n並用顏色標出讀到的欄位與比對結果。")
         self._img_h = 0
 
     def _render(self):
@@ -1566,6 +1927,8 @@ class App(tk.Tk):
 
     def set_filter(self, status):
         """點統計數字：只顯示這一類；再點一次（或點別類）切換。"""
+        if self._in_review:  # 篩選是清單的功能：先回到全部頁面
+            self.exit_review()
         self._filter = None if self._filter == status else status
         for k, lb in self.chips.items():
             lb.configure(relief="solid" if self._filter == k else "flat")
