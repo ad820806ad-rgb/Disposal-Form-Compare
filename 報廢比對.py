@@ -1,0 +1,1558 @@
+"""報廢需求單（掃描 PDF）與物品減損單（系統產出 PDF）比對工具。
+
+全部在本機執行：文字辨識使用 Windows 內建 OCR（繁體中文 zh-Hant-TW），不會連網。
+
+用法：
+    python 報廢比對.py                      # 使用預設資料夾（需求單掃描\、減損單\）
+    python 報廢比對.py --forms A.pdf B.pdf --ledger 減損單.pdf --out 結果.xlsx
+    python 報廢比對.py --debug              # 另存每頁的格線/欄位標示圖到 debug\，供排查
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as dt
+import difflib
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import unicodedata
+import zipfile
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pdfplumber
+import pymupdf
+from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from winrt.windows.globalization import Language
+from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+from winrt.windows.media.ocr import OcrEngine
+from winrt.windows.storage.streams import DataWriter
+
+# 資料夾、報表、人工確認紀錄都放在程式旁邊；打包成 exe 時是 exe 所在的資料夾
+HERE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+DPI = 300
+
+# 需求單上要讀取的欄位：欄位名稱 -> 標題格可能出現的文字（OCR 後、去掉方框與空白）
+FORM_FIELDS = {
+    "編號": ["編號", "物品編", "財產編"],  # 標題換行時「號」常被漏掉
+    "分號": ["分號", "物品分", "財產分"],
+    "名稱": ["名稱", "品名", "物品名"],
+    "廠牌": ["廠牌"],
+    "型式": ["型式"],
+    "單價": ["單價"],
+    "購置日期": ["購置日期", "購置"],
+    "入帳日期": ["入帳日期", "入帳"],  # 減損單沒有，和清冊比對
+}
+
+# ---------------------------------------------------------------- 正規化
+
+
+# 長得像「-」的字一律當成「-」：全形－、各種破折號（‐‑‒–—―）、減號 −、軟連字號、
+# 日文長音 ー／ｰ、小型與全形連字號 ﹘﹣－、框線 ─━、橫筆 ㇐ 等（辨識結果和系統 PDF、清冊常混用）
+_DASHES = "­‐‑‒–—―⁃−─━⎯⸺⸻" \
+          "ー㇐﹘﹣－ｰ"
+_DASH_RE = re.compile(f"[{_DASHES}]")
+# 國字「一」（或注音「ㄧ」）夾在英文字母或數字中間（AB一123、3140101一03），是「-」被辨識成國字
+_ONE_AS_DASH = re.compile(r"(?<=[0-9A-Za-z])[一ㄧ](?=[0-9A-Za-z])")
+# 比較兩個值時：其他字都一樣、只差在「一」和「-」的，也算相同（例如「桌子一張」和「桌子-張」）
+_ONE_DASH_EQ = str.maketrans({"一": "-", "ㄧ": "-"})
+
+
+def norm_dash(s: str) -> str:
+    """把各種「-」統一成半形 -（先做 NFKC，全形英數字才會變半形）。"""
+    return _ONE_AS_DASH.sub("-", _DASH_RE.sub("-", s))
+
+
+def norm_text(s: str | None) -> str:
+    """文字欄位比較用：全形轉半形、各種「-」統一、去空白、英文轉大寫。"""
+    s = norm_dash(unicodedata.normalize("NFKC", s or ""))
+    return re.sub(r"\s+", "", s).upper()
+
+
+_DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "I": "1", "l": "1", "|": "1", "i": "1"})
+
+
+# 辨識常把數字讀成長得像的字母（0→O/Q/D、1→I/l）
+_CODE_CONFUSE = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1"})
+
+
+def _fix_code_run(m):
+    """一段連續的「數字＋像數字的字母」：有真的數字才修正；最後一個字母保留（物品編號結尾的英文字母，例如 501030101B）。"""
+    run = m.group()
+    if not re.search(r"\d", run):
+        return run
+    if run[-1] in "OQDIL":
+        return run[:-1].translate(_CODE_CONFUSE) + run[-1]
+    return run.translate(_CODE_CONFUSE)
+
+
+def norm_code(s: str | None) -> str:
+    """編號/分號：保留數字、英文字母、連字號（物品編號可能以字母結尾：501030101A 和 501030101B 是不同的品項，
+    使用者回報以前字母被去掉，兩件被當成同一件、撈到別件的清冊資料）。
+    各種「-」和 ~ 都當成 -；數字中間被讀成 O、l 的改回 0、1，結尾的字母保留。"""
+    s = norm_dash(unicodedata.normalize("NFKC", s or "")).upper().replace("~", "-").replace("|", "1")
+    s = re.sub(r"[^0-9A-Z-]", "", s)
+    return re.sub(r"[0-9OQDIL]+", _fix_code_run, s).strip("-")
+
+
+def parse_number(s: str | None):
+    s = unicodedata.normalize("NFKC", s or "").translate(_DIGIT_FIX)
+    s = re.sub(r"[,\s元$]", "", s)
+    m = re.search(r"-?\d+(\.\d+)?", s)
+    return float(m.group()) if m else None
+
+
+def parse_date(s: str | None):
+    s = unicodedata.normalize("NFKC", s or "").translate(_DIGIT_FIX)
+    m = re.search(r"(\d{2,4})\D+(\d{1,2})\D+(\d{1,2})", s)
+    if not m:
+        m = re.fullmatch(r"\s*(\d{2,3})(\d{2})(\d{2})\s*", re.sub(r"\D", "", s) or "x")
+    if not m:
+        return None
+    y, mo, d = (int(g) for g in m.groups())
+    if y > 1911:  # 西元轉民國
+        y -= 1911
+    return (y, mo, d)
+
+
+def fmt_date(t):
+    return f"{t[0]:03d}/{t[1]:02d}/{t[2]:02d}" if t else ""
+
+
+def fmt_num(v):
+    if v is None:
+        return ""
+    return f"{int(v):,}" if float(v).is_integer() else f"{v:,}"
+
+
+# ---------------------------------------------------------------- 減損單
+
+
+@dataclass
+class LedgerItem:
+    file: str
+    page: int
+    doc_no: str
+    item_id: str
+    sub_no: str
+    name: str
+    brand_model: str
+    name_cell: str
+    buy_date: str
+    qty: str
+    unit_price: str
+    total: str
+    matched_by: list = field(default_factory=list)
+
+    @property
+    def key(self):
+        return f"{self.item_id}-{self.sub_no}"
+
+    @property
+    def mkey(self):  # 比對用：分號前面的 0 不算
+        return match_key(self.item_id, self.sub_no)
+
+
+def read_ledger(path: Path) -> list[LedgerItem]:
+    items = []
+    with pdfplumber.open(path) as pdf:
+        for pno, page in enumerate(pdf.pages, 1):
+            text = page.extract_text() or ""
+            m = re.search(r"減損單號[:：]\s*(\S+)", text)
+            doc_no = m.group(1) if m else ""
+            for table in page.extract_tables():
+                for row in table:
+                    if not row or len(row) < 6:
+                        continue
+                    cell = (row[1] or "").strip()
+                    lines = [ln.strip() for ln in cell.split("\n") if ln.strip()]
+                    if not lines:
+                        continue
+                    m = re.fullmatch(r"(.+)-(\d+)", lines[0].replace(" ", ""))
+                    if not m:
+                        continue
+                    rest = lines[1:]
+                    name = rest[0] if rest else ""
+                    bm = rest[-1] if len(rest) >= 2 else ""
+                    qty_lines = (row[3] or "").split("\n")
+                    items.append(LedgerItem(
+                        file=path.name, page=pno, doc_no=doc_no,
+                        item_id=norm_code(m.group(1)), sub_no=norm_code(m.group(2)),
+                        name=name, brand_model=bm, name_cell="\n".join(rest),
+                        buy_date=(row[2] or "").split("\n")[0].strip(),
+                        qty=qty_lines[0].strip(),
+                        unit_price=(row[4] or "").strip(), total=(row[5] or "").strip(),
+                    ))
+    return items
+
+
+# ---------------------------------------------------------------- 財產／物品清冊（系統匯出的 Excel）
+
+REGISTER_EXTS = (".xlsx", ".xlsm", ".xls")
+# 欄位名稱 -> 清冊上可能的標題（依序找第一個有的）
+REGISTER_COLUMNS = {
+    "編號": ["財產編號", "物品編號"],
+    "分號": ["分號"],
+    "名稱": ["財產名稱", "物品名稱"],
+    "廠牌": ["廠牌"],
+    "型式": ["型式規格", "型式"],
+    "單價": ["單價", "帳面價值", "列帳價值", "原值", "取得價值"],  # 減損單上也叫「帳面價值（單價）」
+    "購置日期": ["購置日期"],
+    "入帳日期": ["入帳日期"],
+}
+HEADER_SCAN_ROWS = 10
+
+
+@dataclass
+class RegisterItem:
+    kind: str      # 財產 / 物品
+    file: str
+    row: int
+    status: str    # 資料狀態（現存、減損…）
+    values: dict   # 欄位名稱 -> 文字
+
+
+def _cell_text(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, (dt.datetime, dt.date)):
+        return f"{v.year - 1911:03d}/{v.month:02d}/{v.day:02d}"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v).strip()
+
+
+def _excel_rows(path: Path):
+    """逐列讀 Excel（所有工作表），儲存格轉成文字。"""
+    if path.suffix.lower() == ".xls":
+        import xlrd
+        book = xlrd.open_workbook(str(path))
+        for sh in book.sheets():
+            for r in range(sh.nrows):
+                row = []
+                for c in range(sh.ncols):
+                    cell = sh.cell(r, c)
+                    v = cell.value
+                    if cell.ctype == xlrd.XL_CELL_DATE:
+                        v = xlrd.xldate_as_datetime(v, book.datemode)
+                    row.append(_cell_text(v))
+                yield sh.name, row
+    else:
+        from openpyxl import load_workbook
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            for ws in wb.worksheets:
+                for row in ws.iter_rows(values_only=True):
+                    yield ws.title, [_cell_text(v) for v in row]
+        finally:
+            wb.close()
+
+
+def read_register(path: Path) -> list[RegisterItem]:
+    """讀財產或物品清冊：在每個工作表前 10 列找「財產編號」或「物品編號」標題列。"""
+    items = []
+    header, sheet, scanned = None, None, 0
+    for sname, row in _excel_rows(path):
+        if sname != sheet:  # 換工作表，重新找標題列
+            header, sheet, scanned = None, sname, 0
+        heads = [re.sub(r"\s+", "", unicodedata.normalize("NFKC", h)) for h in row]
+        if header is None:
+            scanned += 1
+            if scanned <= HEADER_SCAN_ROWS and ("財產編號" in heads or "物品編號" in heads):
+                header = heads
+                kind = "財產" if "財產編號" in heads else "物品"
+                cols = {}
+                for fname, names in REGISTER_COLUMNS.items():
+                    for n in names:
+                        if n in heads:
+                            cols[fname] = heads.index(n)
+                            break
+                status_col = heads.index("資料狀態") if "資料狀態" in heads else None
+                row_no = scanned
+            continue
+        row_no += 1
+        vals = {f: (row[i] if i < len(row) else "") for f, i in cols.items()}
+        if not vals.get("編號"):
+            continue  # 空白列、合計列
+        status = row[status_col] if status_col is not None and status_col < len(row) else ""
+        items.append(RegisterItem(kind, path.name, row_no, status, vals))
+    return items
+
+
+class Register:
+    """清冊索引：用 (編號, 分號) 找品項；分號 0000123 和 123 視為相同。"""
+
+    def __init__(self, items: list[RegisterItem]):
+        self.items = items
+        self.index, self.by_id = {}, {}
+        for it in items:
+            self.index.setdefault(self.key(it.values.get("編號"), it.values.get("分號")), []).append(it)
+            self.by_id.setdefault(norm_code(it.values.get("編號")), []).append(it)
+
+    @staticmethod
+    def key(item_id, sub_no):
+        return norm_code(item_id), _sub(sub_no)
+
+    def lookup(self, item_id, sub_no) -> RegisterItem | None:
+        found = self.index.get(self.key(item_id, sub_no))
+        if not found:
+            return None
+        return next((it for it in found if "現存" in it.status), found[0])  # 有好幾列時優先取現存
+
+    def __len__(self):
+        return len(self.items)
+
+
+def load_register(paths) -> Register | None:
+    items = []
+    for p in paths:
+        items += read_register(Path(p))
+    return Register(items) if paths else None
+
+
+# ---------------------------------------------------------------- OCR
+
+
+_engine = None
+
+
+def ocr_words(gray: np.ndarray):
+    """回傳 [(text, x, y, w, h)]，每個 word 一筆，依行序。"""
+    global _engine
+    if _engine is None:
+        _engine = OcrEngine.try_create_from_language(Language("zh-Hant-TW"))
+        if _engine is None:
+            sys.exit("錯誤：此電腦沒有安裝繁體中文 OCR 語言（設定 > 時間與語言 > 語言 > 中文(台灣) > 選用功能：光學字元辨識）。")
+
+    async def run():
+        dw = DataWriter()
+        dw.write_bytes(np.ascontiguousarray(gray).tobytes())
+        bmp = SoftwareBitmap.create_copy_from_buffer(dw.detach_buffer(), BitmapPixelFormat.GRAY8, gray.shape[1], gray.shape[0])
+        return await _engine.recognize_async(bmp)
+
+    res = asyncio.run(run())
+    out = []
+    for li, line in enumerate(res.lines):
+        for w in line.words:
+            r = w.bounding_rect
+            out.append((w.text, r.x, r.y, r.width, r.height, li))
+    return out
+
+
+# ---------------------------------------------------------------- 影像：轉正、找格線
+
+
+def deskew(gray: np.ndarray) -> np.ndarray:
+    """投影法找傾斜角：轉到某角度時，表格橫線會集中在少數幾列，水平投影的變異數最大。"""
+    h, w = gray.shape
+    s = 800 / w
+    small = cv2.resize(gray, (800, int(h * s)), interpolation=cv2.INTER_AREA)
+    bw = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+    sh, sw = bw.shape
+
+    def score(a):
+        M = cv2.getRotationMatrix2D((sw / 2, sh / 2), a, 1.0)
+        r = cv2.warpAffine(bw, M, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0)
+        return float(np.var(r.sum(axis=1, dtype=np.float64)))
+
+    best = max(np.arange(-6, 6.01, 0.25), key=score)
+    best = max(np.arange(best - 0.25, best + 0.251, 0.05), key=score)
+    if abs(best) < 0.05:
+        return gray
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), float(best), 1.0)
+    return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_LINEAR, borderValue=255)
+
+
+def ocr_cell(crop: np.ndarray, stretch: float = 1.0) -> str:
+    """單獨辨識一個儲存格：去框線、加白邊。
+    stretch>1 會把字橫向拉寬：中文 OCR 常把緊靠的「01」誤認成「叭」，拉開字距可避免。"""
+    h, w = crop.shape
+    m = max(4, int(min(h, w) * 0.06))
+    c = crop[m:h - m, m:w - m]
+    if c.size == 0 or c.min() > 160:  # 空白格
+        return ""
+    c = cv2.resize(c, None, fx=stretch, fy=1.0, interpolation=cv2.INTER_CUBIC)
+    c = cv2.copyMakeBorder(c, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
+    return join_words(ocr_words(c))
+
+
+def find_cells(gray: np.ndarray):
+    """找出表格中所有儲存格的外框 (x, y, w, h)。"""
+    bw = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    h, w = bw.shape
+    k = DPI / 200
+    horiz = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (int(70 * k), 1)))
+    vert = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, int(40 * k))))
+    grid = cv2.dilate(horiz | vert, np.ones((5, 5), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(255 - grid, connectivity=4)
+    cells = []
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        if x <= 2 or y <= 2 or x + cw >= w - 2 or y + ch >= h - 2:
+            continue  # 表格外的背景
+        if cw < 25 * k or ch < 20 * k or area < 0.5 * cw * ch:
+            continue
+        cells.append((int(x), int(y), int(cw), int(ch)))
+    return cells
+
+
+# ---------------------------------------------------------------- 需求單
+
+
+@dataclass
+class FormResult:
+    file: str
+    page: int
+    ok: bool = False
+    values: dict = field(default_factory=dict)   # 欄位 -> 辨識文字
+    crops: dict = field(default_factory=dict)    # 欄位 -> 掃描圖片 (np.ndarray)
+    alts: dict = field(default_factory=dict)     # 欄位 -> 投票落選的其他辨識結果
+    boxes: dict = field(default_factory=dict)    # 欄位 -> (標題格, 值格) 的 (x, y, w, h)
+    preview: np.ndarray | None = None            # 縮小的頁面圖（介面用）
+    scale: float = 1.0                           # preview 相對 boxes 座標的縮放
+    base: str = "一致"                           # 不看欄位時的整頁結果（編號重複等會是需確認）
+    note: str = ""
+    ocr_key: str = ""                            # 辨識當下的編號-分號；人工更正後仍用它識別這一頁
+    orig: dict = field(default_factory=dict)     # 人工更正過的欄位 -> (原辨識值, 原落選值)
+    locked: bool = False                         # 編號、分號經人工確認（更正視窗按了確定）：比對時不猜別的編號
+
+    @property
+    def key(self):
+        return f"{norm_code(self.values.get('編號'))}-{norm_code(self.values.get('分號'))}"
+
+    def alt_pairs(self):
+        ids = [self.values.get("編號")] + self.alts.get("編號", [])
+        subs = [self.values.get("分號")] + self.alts.get("分號", [])
+        return [(norm_code(a), norm_code(b)) for a in ids for b in subs]
+
+    def alt_keys(self):
+        return [f"{a}-{b}" for a, b in self.alt_pairs()]
+
+    @property
+    def mkey(self):
+        """比對用的編號-分號：分號前面的 0 不算（辨識到 0000123、人工更正打 123 都對得上）。
+        畫面顯示和人工確認紀錄仍用 key，舊紀錄不會失效。"""
+        return match_key(self.values.get("編號"), self.values.get("分號"))
+
+    def alt_mkeys(self):
+        return [match_key(a, b) for a, b in self.alt_pairs()]
+
+
+_CJK = r"[　-鿿＀-￯]"
+
+
+def join_words(words):
+    words = sorted(words, key=lambda t: (t[5], t[1]))
+    s = " ".join(t[0] for t in words)
+    return re.sub(rf"(?<={_CJK}) (?={_CJK})", "", s)
+
+
+NUMERIC_FIELDS = {"編號", "分號", "單價", "購置日期", "入帳日期"}
+
+
+def numeric_score(s: str) -> float:
+    """字串中「像數字/日期」字元的比例，空字串為 0。"""
+    s = re.sub(r"\s", "", norm_dash(unicodedata.normalize("NFKC", s or "")))
+    if not s:
+        return 0.0
+    return sum(ch.isdigit() or ch in "/,.-" for ch in s) / len(s)
+
+
+def numeric_key(fname, s):
+    """數字欄位的比較值；讀不出來回傳 None。"""
+    if fname in ("編號", "分號"):
+        # 編號、分號：數字（可以有 -），最後可以有一個英文字母（501030101B）；夾雜中文或其他符號算讀不到
+        t = re.sub(r"\s", "", norm_dash(unicodedata.normalize("NFKC", s or "")))
+        if not t or re.search(r"[^0-9A-Za-z\-~|.,]", t):
+            return None
+        c = norm_code(s)
+        return c if re.fullmatch(r"\d[\d-]*[A-Z]?", c) else None
+    if numeric_score(s) < 0.99:
+        return None
+    if fname == "單價":
+        return parse_number(s)
+    return parse_date(s)
+
+
+def vote(fname, reads):
+    """多次辨識結果投票。回傳 (採用的文字, 其他不同的辨識結果)。"""
+    keyed = [(numeric_key(fname, r), r) for r in reads]
+    valid = [(k, r) for k, r in keyed if k is not None]
+    if not valid:
+        return reads[0], []
+    counts = {}
+    for k, _ in valid:
+        counts[k] = counts.get(k, 0) + 1
+    best = max(counts, key=lambda k: (counts[k], -[kk for kk, _ in valid].index(k)))
+    chosen = next(r for k, r in valid if k == best)
+    others = list(dict.fromkeys(r for k, r in valid if k != best))
+    return chosen, others
+
+
+def label_key(s: str) -> str:
+    return re.sub(r"[\s□囗口☐■◻:：]", "", unicodedata.normalize("NFKC", s))
+
+
+def extract_form(gray: np.ndarray, debug: bool = False):
+    cells = find_cells(gray)
+    words = ocr_words(gray)
+    cell_words = {i: [] for i in range(len(cells))}
+    for wd in words:
+        cx, cy = wd[1] + wd[3] / 2, wd[2] + wd[4] / 2
+        for i, (x, y, cw, ch) in enumerate(cells):
+            if x <= cx <= x + cw and y <= cy <= y + ch:
+                cell_words[i].append(wd)
+                break
+    cell_text = {i: join_words(ws) for i, ws in cell_words.items()}
+
+    def find_label(keys):
+        # 標題格字數少；右上「編號：___(本欄位由綜企科填寫)」那種長格排除
+        cands = [i for i in cell_text
+                 if any(k in label_key(cell_text[i]) for k in keys) and len(label_key(cell_text[i])) <= 16]
+        return min(cands, key=lambda i: len(label_key(cell_text[i]))) if cands else None
+
+    def left_neighbor(i):
+        x, y, cw, ch = cells[i]
+        cands = [j for j, (x2, y2, cw2, ch2) in enumerate(cells)
+                 if j != i and abs(y2 - y) < 20 and abs(y2 + ch2 - y - ch) < 20 and x2 + cw2 <= x + 15]
+        return max(cands, key=lambda j: cells[j][0]) if cands else None
+
+    labels = {f: find_label(k) for f, k in FORM_FIELDS.items()}
+    # 標題 OCR 失敗時用位置推：同一列由左到右是 編號、分號、名稱、廠牌、型式
+    if labels["分號"] is None:
+        for right in ("名稱", "廠牌"):
+            if labels[right] is not None:
+                n = left_neighbor(labels[right])
+                if right == "廠牌" and n is not None:
+                    n = left_neighbor(n)
+                labels["分號"] = n
+                break
+    if labels["分號"] is not None:
+        sub_y = cells[labels["分號"]][1]
+        if labels["編號"] is None or abs(cells[labels["編號"]][1] - sub_y) > 20:
+            labels["編號"] = left_neighbor(labels["分號"])
+
+    def cell_below(i):
+        lx, ly, lw, lh = cells[i]
+        below = []
+        for j, (x, y, cw, ch) in enumerate(cells):
+            if j == i or not (ly + lh - 10 <= y <= ly + lh + 40):
+                continue
+            overlap = min(lx + lw, x + cw) - max(lx, x)
+            if overlap > 0.5 * min(lw, cw):
+                below.append((overlap, j))
+        return max(below)[1] if below else None
+
+    values, crops, found, alts = {}, {}, {}, {}
+    for fname in FORM_FIELDS:
+        lab = labels[fname]
+        # 標題 OCR 失敗時用位置推：單價在編號值的下方、購置日期在分號值的下方
+        upper = {"單價": "編號", "購置日期": "分號", "入帳日期": "名稱"}.get(fname)
+        if lab is None and upper in found:
+            lab = cell_below(found[upper][1])
+        if lab is None:
+            continue
+        j = cell_below(lab)
+        if j is None:
+            continue
+        found[fname] = (lab, j)
+        x, y, cw, ch = cells[j]
+        crops[fname] = gray[y:y + ch, x:x + cw]
+        page_txt = cell_text[j]
+        if fname in NUMERIC_FIELDS:
+            # 數字欄位辨識三次（整頁、單格拉寬 1.6 倍、2.2 倍）再投票
+            reads = [page_txt] + [ocr_cell(crops[fname], s) for s in (1.6, 2.2)]
+            values[fname], alts[fname] = vote(fname, reads)
+        else:
+            values[fname] = page_txt if page_txt.strip() else ocr_cell(crops[fname])
+
+    boxes = {fname: (cells[lab], cells[j]) for fname, (lab, j) in found.items()}
+    vis = None
+    if debug:  # 青色=所有格子，橘色=標題格，紅色=讀取的值
+        vis = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        for (x, y, cw, ch) in cells:
+            cv2.rectangle(vis, (x, y), (x + cw, y + ch), (200, 200, 0), 2)
+        for fname, (lab, j) in found.items():
+            for idx, col in ((lab, (0, 160, 255)), (j, (0, 0, 255))):
+                x, y, cw, ch = cells[idx]
+                cv2.rectangle(vis, (x, y), (x + cw, y + ch), col, 4)
+    return dict(values=values, crops=crops, alts=alts, boxes=boxes), vis
+
+
+PREVIEW_WIDTH = 1100  # 介面預覽圖的寬度（像素）
+
+
+def process_page(page, file_name: str, pno: int, debug_dir: Path | None = None, on_render=None) -> FormResult:
+    """辨識一頁需求單。on_render(預覽圖) 會在影像轉好、開始辨識前呼叫，供介面先顯示頁面。"""
+    pix = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY)
+    gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w).copy()
+    if on_render:
+        s = PREVIEW_WIDTH / gray.shape[1]
+        on_render(cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA))
+    best = None
+    for rot in (0, 180, 90, 270):  # 掃描方向不對時自動轉
+        g = gray if rot == 0 else np.ascontiguousarray(np.rot90(gray, k=rot // 90))
+        g = deskew(g)
+        info, vis = extract_form(g, debug_dir is not None)
+        if best is None or len(info["values"]) > len(best[0]["values"]):
+            best = (info, vis, g)
+        if "編號" in info["values"] and "分號" in info["values"]:
+            break
+    info, vis, g = best
+    values = info["values"]
+    if vis is not None:
+        cv2.imencode(".png", vis)[1].tofile(str(debug_dir / f"{Path(file_name).stem}_p{pno}.png"))
+    r = FormResult(file_name, pno, **info)
+    r.ocr_key = r.key
+    r.scale = PREVIEW_WIDTH / g.shape[1]
+    r.preview = cv2.resize(g, None, fx=r.scale, fy=r.scale, interpolation=cv2.INTER_AREA)
+    missing = [f for f in FORM_FIELDS if f not in values]
+    if "編號" not in values or "分號" not in values or len(values) <= 3:
+        r.note = "此頁找不到需求單表格（可能是附件頁，或掃描品質不佳）"
+    else:
+        r.ok = True
+        if missing:
+            r.note = "找不到欄位：" + "、".join(missing)
+    return r
+
+
+def read_forms(path: Path, debug_dir: Path | None) -> list[FormResult]:
+    cached = None if debug_dir else load_cached_forms(path)
+    if cached is not None:
+        print(f"  （沿用之前的辨識結果，共 {len(cached)} 頁）")
+        return cached
+    results = []
+    for pno, page in enumerate(pymupdf.open(path), 1):
+        r = process_page(page, path.name, pno, debug_dir)
+        results.append(r)
+        print(f"  {path.name} 第{pno}頁：{'編號 ' + r.key if r.ok else r.note}")
+    save_cached_forms(path, results)
+    for r in results:
+        r.preview = None  # 命令列模式不需要預覽圖，省記憶體
+    return results
+
+
+# ---------------------------------------------------------------- 辨識暫存
+# 第一輪檢查和第二輪比對之間隔了登錄系統、下載減損單，可能已經關過程式；
+# 辨識結果依掃描檔內容存起來，同一份掃描檔第二次不用重新辨識。
+# 格式：一個 zip（meta.json＋PNG 圖），不用 pickle，暫存檔被換掉也不會執行任何程式碼。
+
+CACHE_DIR = "辨識暫存"
+CACHE_VERSION = 1
+
+
+def _cache_file(pdf: Path) -> Path:
+    h = hashlib.sha1(Path(pdf).read_bytes()).hexdigest()
+    return HERE / CACHE_DIR / f"{h}.zip"
+
+
+def _png(img) -> bytes:
+    return cv2.imencode(".png", img)[1].tobytes()
+
+
+def _unpng(b: bytes):
+    return cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_GRAYSCALE)
+
+
+def save_cached_forms(pdf: Path, forms: list[FormResult]):
+    try:
+        out = _cache_file(pdf)
+        out.parent.mkdir(exist_ok=True)
+        fields = list(FORM_FIELDS)
+        meta = []
+        tmp = out.with_suffix(".tmp")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:  # PNG 已經壓過
+            for i, f in enumerate(forms):
+                values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值
+                alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
+                meta.append(dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
+                                 scale=f.scale, note=f.note, ocr_key=f.ocr_key))
+                if f.preview is not None:
+                    z.writestr(f"p{i}.png", _png(f.preview))
+                for fname, img in f.crops.items():
+                    if img is not None and img.size:
+                        z.writestr(f"p{i}_{fields.index(fname)}.png", _png(img))
+            z.writestr("meta.json", json.dumps({"version": CACHE_VERSION, "pages": meta}, ensure_ascii=False))
+        os.replace(tmp, out)
+    except OSError:
+        pass  # 暫存只是加速，存不了不影響結果
+
+
+def load_cached_forms(pdf: Path) -> list[FormResult] | None:
+    try:
+        p = _cache_file(pdf)
+        if not p.exists():
+            return None
+        fields = list(FORM_FIELDS)
+        forms = []
+        with zipfile.ZipFile(p) as z:
+            d = json.loads(z.read("meta.json"))
+            if d.get("version") != CACHE_VERSION:
+                return None
+            names = set(z.namelist())
+            for i, m in enumerate(d["pages"]):
+                f = FormResult(Path(pdf).name, m["page"], ok=m["ok"], values=m["values"], alts=m["alts"],
+                               boxes={k: tuple(tuple(b) for b in v) for k, v in m["boxes"].items()},
+                               scale=m["scale"], note=m["note"], ocr_key=m["ocr_key"])
+                if f"p{i}.png" in names:
+                    f.preview = _unpng(z.read(f"p{i}.png"))
+                for j, fname in enumerate(fields):
+                    if f"p{i}_{j}.png" in names:
+                        f.crops[fname] = _unpng(z.read(f"p{i}_{j}.png"))
+                forms.append(f)
+        return forms
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        return None  # 暫存壞掉就重新辨識
+
+
+# ---------------------------------------------------------------- 比對
+
+OK, DIFF, CHECK = "一致", "不一致", "需確認"
+CONFIRMED = "已確認無誤"  # 程式判定有問題，但使用者檢查後標記為無異常
+FIXED = "已修改"          # 需求單確實有錯，使用者已在紙本上改好
+EXCLUDED = "已抽除"       # 誤放進來、已抽出的需求單：不列入比對與統計
+NOTREG = "無法登錄"       # 系統登錄不了（多半之前已報廢過）：不列入比對，減損單上也不會有
+SKIPPED = (EXCLUDED, NOTREG)
+RANK = {EXCLUDED: -1, NOTREG: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
+STATUSES = (OK, CONFIRMED, FIXED, CHECK, DIFF)
+
+
+SRC_LEDGER, SRC_REG = "減損單", "清冊"
+DATE_FIELDS = ("購置日期", "入帳日期")
+
+
+def ledger_value(fname, item: LedgerItem | None):
+    """減損單上這個欄位的值；沒有減損單品項、或減損單沒有這個欄位（入帳日期）時回傳 None。"""
+    if item is None:
+        return None
+    if fname == "編號":
+        return item.item_id
+    if fname == "分號":
+        return item.sub_no
+    if fname == "名稱":
+        return item.name
+    if fname in ("廠牌", "型式"):  # 減損單是「廠牌/型式」合併一格
+        parts = item.brand_model.split("/", 1)
+        return parts[0] if fname == "廠牌" else (parts[1] if len(parts) > 1 else "")
+    if fname == "單價":
+        return item.unit_price
+    if fname == "購置日期":
+        return item.buy_date
+    return None
+
+
+def register_value(fname, reg: "RegisterItem | None"):
+    return None if reg is None else reg.values.get(fname)
+
+
+def _sub(s):
+    """分號比對用：只有數字，像數字的字母（結尾的 O 也是）都當數字；前面的 0 不算。"""
+    s = norm_code(s).translate(_CODE_CONFUSE)
+    return s.lstrip("0") or "0"
+
+
+def match_key(item_id, sub_no):
+    """比對用的「編號-分號」：分號 0000123 和 123 視為相同（和清冊的查法一致）。"""
+    return f"{norm_code(item_id)}-{_sub(sub_no)}"
+
+
+def same(fname, x, y):
+    """比較兩個來源的同一欄位 → OK / DIFF / CHECK（中文只差一點，可能是辨識錯字）。"""
+    if fname == "編號":
+        return OK if norm_code(x) == norm_code(y) else DIFF
+    if fname == "分號":  # 0000123 和 123 視為相同
+        return OK if _sub(x) == _sub(y) else DIFF
+    if fname == "單價":
+        a, b = parse_number(x), parse_number(y)
+        return OK if a is not None and b is not None and abs(a - b) < 0.005 else DIFF
+    if fname in DATE_FIELDS:
+        a, b = parse_date(x), parse_date(y)
+        return OK if a and a == b else DIFF
+    a, b = norm_text(x), norm_text(y)
+    if a == b or a.translate(_ONE_DASH_EQ) == b.translate(_ONE_DASH_EQ):  # 周圍的字都相同，只差「一」和「-」
+        return OK
+    if fname == "名稱" and (b.startswith(a + "/") or a.startswith(b + "/")):  # 「名稱/別名」
+        return OK
+    if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.6 and re.search(_CJK, a + b):
+        return CHECK
+    return DIFF
+
+
+def compare_field(fname, form_val, item: LedgerItem | None, reg: "RegisterItem | None" = None):
+    """需求單的一個欄位，和減損單、清冊分別比對（減損單與清冊都是系統產出、彼此一致，不互相比）。
+    回傳 (需求單顯示值, 減損單值, 清冊值, 結果, 說明)；減損單、清冊都沒有這個欄位時回傳 None（不列入）。"""
+    fv = (form_val or "").strip()
+    lv, rv = ledger_value(fname, item), register_value(fname, reg)
+    if lv is None and rv is None:
+        return None
+    if fname == "單價" and rv is not None and parse_number(rv) is not None:
+        rv = fmt_num(parse_number(rv))  # 清冊是純數字，加千分位和減損單一致
+    disp = fv
+    if fname == "單價" and parse_number(fv) is not None:
+        disp = fmt_num(parse_number(fv))
+    elif fname in DATE_FIELDS and parse_date(fv):
+        disp = fmt_date(parse_date(fv))
+
+    # 需求單讀不到
+    if fname in NUMERIC_FIELDS and numeric_key(fname, fv) is None:
+        return disp, lv, rv, CHECK, "需求單上讀不到" + ("數字" if fname == "單價" else "日期" if fname in DATE_FIELDS else "編號")
+    if fname not in NUMERIC_FIELDS and not fv:
+        if all(not norm_text(v) for v in (lv, rv) if v is not None):
+            return disp, lv, rv, OK, ""
+        return disp, lv, rv, CHECK, "需求單此欄空白或讀不到"
+
+    fails = {}  # 來源 -> 結果
+    for src, v in ((SRC_LEDGER, lv), (SRC_REG, rv)):
+        if v is not None:
+            r = same(fname, fv, v)
+            if r != OK:
+                fails[src] = r
+    if not fails:
+        return disp, lv, rv, OK, ""
+    res = DIFF if DIFF in fails.values() else CHECK
+    why = f"需求單與{'、'.join(fails)}不同"
+    if res == CHECK:
+        why += "；差異很小，可能是辨識誤差，請看掃描圖確認"
+    return disp, lv, rv, res, why
+
+
+class Matcher:
+    """逐張比對需求單與減損單、清冊（介面可以每辨識完一頁就比對一頁）。
+
+    ledger 是 None 時是「第一輪檢查」：還沒登錄系統、沒有減損單，只和清冊比對，
+    並檢查清冊上的資料狀態（不是現存的，多半已經報廢過，系統登錄不了）。"""
+
+    def __init__(self, ledger: list[LedgerItem] | None, register: "Register | None" = None):
+        self.first_round = ledger is None
+        self.by_key = {}
+        for it in ledger or []:
+            self.by_key.setdefault(it.mkey, []).append(it)
+        self.register = register
+        self.seen = {}
+
+    def check(self, f: FormResult):
+        """回傳 (row, details)。row = (需求單, 減損單品項或 None, 結果, 說明)
+        details 每筆 = (需求單, 減損單品項, 欄位, 需求單值, 減損單值, 結果, 說明, 清冊值)"""
+        details = []
+        row = self._check(f, details)
+        return row, details
+
+    def _reg_lookup(self, item_id, sub_no):
+        return self.register.lookup(item_id, sub_no) if self.register else None
+
+    def _check(self, f: FormResult, details: list):
+        by_key, seen = self.by_key, self.seen
+        if not f.ok:
+            return (f, None, CHECK, f.note)
+        if self.first_round:
+            return self._check_register(f, details)
+        # 用 mkey 找減損單（分號前面的 0 不算）：人工更正時打「123」也對得上減損單的「0000123」
+        cand = by_key.get(f.mkey)
+        note = []
+        # 需求單的編號在清冊裡真的有這一件：同一批報廢的品項名稱、單價、購置日期常常完全相同，只差分號，
+        # 落選的辨識結果或「最接近的編號」多半是另一件真的品項 → 不換、不猜，照需求單的編號
+        # （使用者回報：編號對，卻撈到別件的清冊資料）。人工確認過編號的也一樣
+        own_reg = self._reg_lookup(f.values.get("編號"), f.values.get("分號"))
+        guess = not f.locked and own_reg is None
+        if not cand and guess:  # 落選的辨識結果中有對得上的 → 多半是辨識誤差
+            alt = next((k for k in f.alt_mkeys() if k in by_key), None)
+            if alt:
+                cand = by_key[alt]
+                note.append(f"編號辨識不穩定（{f.key} 或 {cand[0].key}），已依 {cand[0].key} 比對，請看圖確認")
+        close = []
+        if not cand and guess:
+            # 同一批財產編號常只差一碼，不能只看編號像不像；
+            # 名稱、單價、購置日期都相符，才判斷是「編號寫錯」。
+            # 人工確認過編號／分號的不猜：照使用者給的編號，減損單沒有就說沒有，清冊也用這個編號查
+            close = difflib.get_close_matches(f.mkey, list(by_key), n=5, cutoff=0.85)
+            same_item = [k for k in close
+                         if all((compare_field(fn, f.values.get(fn), by_key[k][0]) or (0, 0, 0, OK))[3] == OK
+                                for fn in ("名稱", "單價", "購置日期"))
+                         and not by_key[k][0].matched_by]
+            if same_item:
+                cand = by_key[same_item[0]]
+                note.append(f"減損單沒有 {f.key}；{cand[0].key} 的名稱、單價、購置日期都相符，編號或分號可能寫錯")
+
+        if cand:
+            item = cand[0]
+            if len(cand) > 1:
+                note.append(f"減損單中有 {len(cand)} 筆相同編號")
+            item.matched_by.append(f)
+            if f.mkey in seen:
+                note.append(f"與 {seen[f.mkey]} 的需求單編號重複")
+            seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+            reg = self._reg_lookup(item.item_id, item.sub_no)
+            worst = OK if not note else CHECK
+            if self.register is not None and reg is None:
+                note.append("清冊中找不到此品項，入帳日期未比對")  # 只附註，不影響判定
+        else:
+            item = None
+            hint = f"（最接近的編號：{'、'.join(by_key[k][0].key for k in close[:3])}，但其他欄位不符，應不是同一件）" if close else ""
+            msg = f"減損單中找不到此編號 {f.key}{hint}"
+            reg = own_reg
+            if self.register is not None:
+                msg += "；清冊有此品項，各欄位改與清冊比對" if reg else "；清冊也找不到"
+            if reg is None:
+                return (f, None, DIFF, msg)
+            note.append(msg)
+            worst = DIFF
+        f.base = worst  # 欄位以外的問題（編號重複、找不到等），人工確認時需要
+        return self._fields(f, item, reg, worst, note, details)
+
+    def _check_register(self, f: FormResult, details: list):
+        """第一輪：只和清冊比對。"""
+        R = self.register
+        if R is None:
+            return (f, None, CHECK, "未提供清冊，無法檢查")
+        note = []
+        reg = R.lookup(f.values.get("編號"), f.values.get("分號"))
+        if reg is None and not f.locked:  # 落選的辨識結果中有對得上的 → 多半是辨識誤差（人工確認過編號的不換）
+            for a, b in f.alt_pairs():
+                reg = R.lookup(a, b)
+                if reg is not None:
+                    note.append(f"編號辨識不穩定（{f.key} 或 {a}-{b}），已依 {a}-{b} 比對，請看圖確認")
+                    break
+        if reg is None:
+            msg = f"清冊中找不到此編號 {f.key}（編號、分號可能寫錯，或已不在清冊中）"
+            # 同一編號下，名稱、單價、購置日期都相符的其他分號 → 分號多半寫錯
+            alike = [it for it in R.by_id.get(norm_code(f.values.get("編號")), [])
+                     if (not it.status or "現存" in it.status) and all((compare_field(fn, f.values.get(fn), None, it) or (0, 0, 0, OK))[3] == OK
+                            for fn in ("名稱", "單價", "購置日期"))]
+            if alike:
+                subs = "、".join(dict.fromkeys(it.values.get("分號", "") for it in alike[:5]))
+                msg += f"；同編號的分號 {subs} 名稱、單價、購置日期都相符，分號可能寫錯"
+            f.base = DIFF
+            return (f, None, DIFF, msg)
+        if f.mkey in self.seen:
+            note.append(f"與 {self.seen[f.mkey]} 的需求單編號重複")
+        self.seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+        worst = CHECK if note else OK
+        if reg.status and "現存" not in reg.status:
+            note.append(f"清冊上資料狀態為「{reg.status}」，可能已經報廢過，系統會登錄不了")
+            worst = DIFF
+        f.base = worst
+        return self._fields(f, None, reg, worst, note, details)
+
+    def _fields(self, f, item, reg, worst, note, details):
+        """逐欄比對，結果加進 details；回傳整頁的 row。"""
+        for fname in FORM_FIELDS:
+            out = compare_field(fname, f.values.get(fname), item, reg)
+            if out is None:
+                continue  # 減損單、清冊都沒有這個欄位
+            fv, lv, rv, res, why = out
+            if res == DIFF and any((compare_field(fname, a, item, reg) or (0, 0, 0, DIFF))[3] == OK
+                                   for a in f.alts.get(fname, [])):
+                res, why = CHECK, "多次辨識結果不同，其中一次相符，請看掃描圖確認"
+            elif res == OK and f.alts.get(fname):
+                why = "多次辨識結果不同，已採多數"
+            if fname not in f.values:
+                res, why = CHECK, "需求單上找不到此欄位"
+            if fname in f.orig:
+                why = "；".join(x for x in (why, f"已人工更正，原辨識「{f.orig[fname][0]}」") if x)
+            elif f.locked and fname in ("編號", "分號"):
+                why = "；".join(x for x in (why, "已人工確認") if x)
+            details.append((f, item, fname, fv, lv, res, why, rv))
+            worst = max(worst, res, key=RANK.get)
+            if res != OK:
+                parts = [f"需求單「{fv}」"]
+                if lv is not None:
+                    parts.append(f"減損單「{lv}」")
+                if rv is not None:
+                    parts.append(f"清冊「{rv}」")
+                note.append(f"{fname}：{'／'.join(parts)}" + (f"（{why}）" if why else ""))
+        return (f, item, worst, "；".join(note))
+
+
+def excluded_row(f):
+    return (f, None, EXCLUDED, "已抽除，不列入比對")
+
+
+def notreg_row(f, reason=""):
+    return (f, None, NOTREG, f"系統無法登錄{'（' + reason + '）' if reason else ''}，不列入比對")
+
+
+def skip_row(f, ov: "Overrides | None"):
+    """抽除或標記無法登錄的頁面回傳對應的 row；要比對的回傳 None。"""
+    if ov is None:
+        return None
+    if ov.is_excluded(f):
+        return excluded_row(f)
+    if ov.is_notreg(f):
+        return notreg_row(f, ov.notreg_reason(f))
+    return None
+
+
+def match(forms: list[FormResult], ledger: list[LedgerItem] | None, ov: "Overrides | None" = None,
+          register: "Register | None" = None):
+    """比對全部需求單（ledger 是 None 時為第一輪檢查，只和清冊比對）。
+    抽除、無法登錄的頁面不參與比對（也不會佔用減損單品項）；人工更正的編號、分號會先套用。"""
+    for it in ledger or []:
+        it.matched_by = []
+    m = Matcher(ledger, register)
+    rows, details = [], []
+    for f in forms:
+        if ov is not None:
+            ov.apply_correction(f)
+        skip = skip_row(f, ov)
+        if skip:
+            rows.append(skip)
+            continue
+        row, det = m.check(f)
+        rows.append(row)
+        details += det
+    return rows, details
+
+
+# ---------------------------------------------------------------- 人工確認
+
+
+class Overrides:
+    """人工確認紀錄：使用者檢查後標記為「無異常」的欄位或整頁。
+
+    存成 JSON，下次執行同一份掃描檔時自動沿用。紀錄的識別碼包含辨識到的值與減損單的值，
+    只要其中一邊變了（例如重新掃描、減損單更新），舊的確認就不會套用。
+    """
+
+    def __init__(self, path: Path | None):
+        self.path = path
+        self.pages, self.fields, self.excluded, self.fixed = {}, {}, {}, {}
+        self.notreg, self.keys = {}, {}
+        if path and path.exists():
+            try:
+                d = json.loads(path.read_text("utf-8"))
+                self.pages, self.fields = d.get("pages", {}), d.get("fields", {})
+                self.excluded, self.fixed = d.get("excluded", {}), d.get("fixed", {})
+                self.notreg, self.keys = d.get("notreg", {}), d.get("keys", {})
+            except (ValueError, OSError):
+                pass
+
+    # 無法登錄：系統查不到、或之前已報廢過的品項
+    def is_notreg(self, f):
+        return self.excl_sig(f) in self.notreg
+
+    def notreg_reason(self, f):
+        v = self.notreg.get(self.excl_sig(f))
+        return v.get("reason", "") if isinstance(v, dict) else ""
+
+    def notreg_time(self, f):
+        v = self.notreg.get(self.excl_sig(f))
+        return v.get("time", "") if isinstance(v, dict) else ""
+
+    def set_notreg(self, f, on: bool, reason: str = ""):
+        sig = self.excl_sig(f)
+        if on:
+            self.notreg[sig] = {"time": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "reason": reason}
+        else:
+            self.notreg.pop(sig, None)
+        self.save()
+
+    # 人工更正編號、分號（辨識錯，或紙本已改正）
+    def correction(self, f) -> dict:
+        return self.keys.get(self.excl_sig(f), {})
+
+    def set_correction(self, f, values: dict | None):
+        sig = self.excl_sig(f)
+        values = {k: v.strip() for k, v in (values or {}).items() if v and v.strip()}
+        if values:
+            self.keys[sig] = values
+        else:
+            self.keys.pop(sig, None)
+        self.save()
+
+    def apply_correction(self, f):
+        """把人工更正的值套到辨識結果：先還原成原辨識值，再套目前的更正（可以重複呼叫）。"""
+        for fname, (v, alts) in f.orig.items():
+            f.values[fname] = v
+            if alts:
+                f.alts[fname] = alts
+        f.orig = {}
+        f.locked = False
+        if not f.ok:
+            return
+        corr = self.correction(f)
+        f.locked = bool(corr)  # 有紀錄＝使用者在更正視窗按過確定（值和辨識的一樣也算：確認這就是正確的編號）
+        for fname, v in corr.items():
+            if norm_code(v) != norm_code(f.values.get(fname)):
+                f.orig[fname] = (f.values.get(fname, ""), f.alts.pop(fname, []))
+                f.values[fname] = v
+
+    # 已修改：和抽除一樣以檔名＋頁碼＋編號識別（重新比對後說明文字變了也不會失效）
+    def is_fixed(self, f):
+        return self.excl_sig(f) in self.fixed
+
+    def fixed_time(self, f):
+        return self.fixed.get(self.excl_sig(f), "")
+
+    def set_fixed(self, f, on: bool):
+        self._set(self.fixed, self.excl_sig(f), on)
+
+    # 抽除：以檔名＋頁碼＋辨識到的編號識別（不含比對結果，抽除後重新比對也不會失效；
+    # 用辨識當下的編號，人工更正編號後也不會失效）
+    @staticmethod
+    def excl_sig(f):
+        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok else ''}"
+
+    def is_excluded(self, f):
+        return self.excl_sig(f) in self.excluded
+
+    def excluded_time(self, f):
+        return self.excluded.get(self.excl_sig(f), "")
+
+    def set_excluded(self, f, on: bool):
+        self._set(self.excluded, self.excl_sig(f), on)
+
+    @staticmethod
+    def page_sig(row):
+        f, item, res, note = row
+        return f"{f.file}|{f.page}|{f.key if f.ok else ''}|{res}|{note}"
+
+    @staticmethod
+    def field_sig(d):
+        f, fname, fv, lv = d[0], d[2], d[3], d[4]
+        rv = d[7] if len(d) > 7 else None
+        return f"{f.file}|{f.page}|{fname}|{fv}|{lv}" + (f"|{rv}" if rv is not None else "")
+
+    def has_page(self, row):
+        return self.page_sig(row) in self.pages
+
+    def has_field(self, d):
+        return self.field_sig(d) in self.fields
+
+    def set_page(self, row, on: bool):
+        self._set(self.pages, self.page_sig(row), on)
+
+    def set_field(self, d, on: bool):
+        self._set(self.fields, self.field_sig(d), on)
+
+    def _set(self, table, sig, on):
+        if on:
+            table[sig] = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        else:
+            table.pop(sig, None)
+        self.save()
+
+    def save(self):
+        if self.path:
+            self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
+                                             "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys},
+                                            ensure_ascii=False, indent=1), "utf-8")
+
+
+def effective(row, det, ov: Overrides | None):
+    """套用人工確認後的 (row, details)。"""
+    if ov is None or row[2] in SKIPPED:
+        return row, det
+    f, item, res, note = row
+    page_ok = res != OK and ov.has_page(row)
+    new_det, confirmed = [], []
+    worst = OK if page_ok else f.base
+    for d in det:
+        r, why = d[5], d[6]
+        if r != OK and (page_ok or ov.has_field(d)):
+            why = f"原判定：{r}，已人工確認無誤"
+            r = CONFIRMED
+            confirmed.append(d[2])
+        new_det.append(d[:5] + (r, why) + tuple(d[7:]))
+        worst = max(worst, r, key=RANK.get)
+    if not det:  # 找不到編號、讀不到表格等，只能整頁確認
+        worst = CONFIRMED if page_ok else res
+    elif worst == OK and (confirmed or page_ok):
+        worst = CONFIRMED
+    if page_ok:
+        note = f"【整頁已人工確認無誤】{note}"
+    elif confirmed:  # 拿掉已確認欄位的那段說明，另外註明
+        parts = [p for p in note.split("；") if p and not any(p.startswith(c + "：") for c in confirmed)]
+        parts.append(f"已人工確認：{'、'.join(confirmed)}")
+        note = "；".join(parts)
+    # 已修改：紙本已改好，整頁視為完成（保留原判定，欄位明細不變）
+    if worst in (DIFF, CHECK) and ov.is_fixed(f):
+        note = f"【已修改，原判定：{worst}】{note}"
+        worst = FIXED
+    return (f, item, worst, note), new_det
+
+
+def can_fix(row) -> bool:
+    """這一頁可以勾「已修改」嗎？（有問題的頁才需要；已抽除的不行）"""
+    return row[2] in (DIFF, CHECK, FIXED)
+
+
+def apply_overrides(rows, details, ov: Overrides | None):
+    by_form = {}
+    for d in details:
+        by_form.setdefault(id(d[0]), []).append(d)
+    new_rows, new_details = [], []
+    for row in rows:
+        r, det = effective(row, by_form.get(id(row[0]), []), ov)
+        new_rows.append(r)
+        new_details += det
+    return new_rows, new_details
+
+
+OVERRIDE_FILE = "人工確認紀錄.json"
+
+
+# ---------------------------------------------------------------- 登錄系統（給財產系統的書籤）
+
+REG_READY = (OK, CONFIRMED, FIXED)  # 這些狀態的需求單可以登錄
+
+
+def _sub_sort(s):
+    return (0, int(s), "") if s.isdigit() else (1, 0, s)
+
+
+def _ranges(subs):
+    """[180,181,182,190] → '180-182,190'（純數字分號合併連續的；其他照原樣）。"""
+    nums = sorted({int(s) for s in subs if s.isdigit()})
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    out += sorted({s for s in subs if not s.isdigit()})
+    return ",".join(out)
+
+
+def registration_list(rows, register: "Register | None"):
+    """第一輪檢查後，可以登錄系統的編號、分號清單（書籤「紙本批次登錄」的格式：一行「編號 分號」，分號可寫範圍）。
+    rows 要是套用人工確認後的結果。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
+    seen, by_id, included, skipped, kinds = {}, {}, [], [], Counter()
+    for row in rows:
+        f, _item, res, _note = row
+        if res in SKIPPED:
+            continue
+        if res not in REG_READY:
+            skipped.append((row, f"{res}，請先處理（改好紙本後勾「已修改」，或確認沒問題）"))
+            continue
+        reg = register.lookup(f.values.get("編號"), f.values.get("分號")) if register is not None else None
+        if register is not None and reg is None:
+            skipped.append((row, "清冊中找不到這個編號；紙本改過的話，請用「更正編號／分號」改成正確的"))
+            continue
+        k = (norm_code(f.values.get("編號")), _sub(f.values.get("分號")))
+        if k in seen:
+            skipped.append((row, f"和 {seen[k]} 重複，只列一次"))
+            continue
+        seen[k] = f"{f.file} 第{f.page}頁"
+        by_id.setdefault(k[0], []).append(k[1])
+        included.append(row)
+        if reg is not None:
+            kinds[reg.kind] += 1
+    kind = kinds.most_common(1)[0][0] if kinds else ""
+    lines = [f"#PTOOL{kind}報廢"] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]
+    return "\n".join(lines), included, skipped, kind
+
+
+RESULT_HEADER = "#PTOOL報廢結果"
+UNSURE = "待確認"  # 書籤勾不上、跳過的（多半已經處理過）
+FAIL_WORDS = ("❌", "失敗", "找不到", "查無", "無法", "已報廢", "已減損", "不存在", "沒有")
+
+
+def _expand_subs(s):
+    out = []
+    for part in re.split(r"[,，、]", s):
+        m = re.fullmatch(r"(\d+)\s*[-~～]\s*(\d+)", part.strip())
+        if m and int(m.group(2)) >= int(m.group(1)) and int(m.group(2)) - int(m.group(1)) < 1000:
+            out += [str(n) for n in range(int(m.group(1)), int(m.group(2)) + 1)]
+        elif part.strip():
+            out.append(part.strip())
+    return out
+
+
+def parse_reg_results(text: str):
+    """書籤「複製結果」貼回來的登錄結果 → [(編號, 分號, 失敗?, 說明)]。
+    標準格式（第一行 #PTOOL報廢結果）一行一筆：編號<Tab>分號<Tab>成功/失敗/待確認<Tab>原因。
+    「待確認」＝書籤勾不上、跳過了（多半已經處理過）：失敗? 為 UNSURE（也算失敗，一樣標成無法登錄；
+    使用者到系統確認後，已經處理過的用「抽除此頁」移除）。
+    沒有第一行時當成自己打的「登錄不了的清單」：每一行「編號 分號 [原因]」都算失敗。"""
+    manual = RESULT_HEADER not in unicodedata.normalize("NFKC", text or "")
+    out = []
+    for raw in (text or "").splitlines():
+        raw = raw.strip()
+        ln = unicodedata.normalize("NFKC", raw)  # 編號、分號用正規化後的；原因保留原本的寫法（全形標點）
+        if not ln or ln.startswith("#"):
+            continue
+        tabbed = "\t" in ln
+        parts = [p.strip() for p in ln.split("\t")] if tabbed else ln.split(None, 2)
+        if len(parts) < 2 or not re.search(r"\d", parts[0]) or not re.match(r"\d", parts[1]):
+            continue
+        rest = " ".join(parts[2:])
+        if tabbed:
+            rest_raw = " ".join(p.strip() for p in raw.split("\t")[2:])
+        else:
+            rest_raw = raw.split(None, 2)[2] if len(raw.split(None, 2)) > 2 else ""
+        if not manual and len(parts) > 2 and parts[2] == UNSURE:
+            failed = UNSURE
+        else:
+            failed = manual or any(w in rest for w in FAIL_WORDS)
+        reason = re.sub(r"^(成功|失敗|待確認|[✅❌⚠⏭❓]\s*)\s*", "", rest_raw).strip()
+        for s in _expand_subs(parts[1]):
+            out.append((norm_code(parts[0]), norm_code(s), failed, reason))
+    return out
+
+
+def apply_reg_results(forms, results, ov: "Overrides"):
+    """把登錄失敗的品項標成「無法登錄」。回傳 (標記的頁數, 需求單中找不到的失敗筆數)。"""
+    by_key = {}
+    for f in forms:
+        if f.ok and not ov.is_excluded(f):
+            by_key.setdefault((norm_code(f.values.get("編號")), _sub(f.values.get("分號"))), []).append(f)
+    marked, missing = 0, 0
+    for item_id, sub, failed, reason in results:
+        if not failed:
+            continue
+        fs = by_key.get((item_id, _sub(sub)), [])
+        if not fs:
+            missing += 1
+        for f in fs:
+            if not ov.is_notreg(f):
+                ov.set_notreg(f, True, reason or "系統登錄失敗")
+                marked += 1
+    return marked, missing
+
+
+def ledger_self_check(ledger: list[LedgerItem]):
+    """減損單本身的問題：數量 × 單價 ≠ 總價。"""
+    probs = []
+    for it in ledger:
+        q, u, t = parse_number(it.qty), parse_number(it.unit_price), parse_number(it.total)
+        if None not in (q, u, t) and abs(q * u - t) > 0.5:
+            probs.append((it, f"數量 {fmt_num(q)} × 單價 {fmt_num(u)} = {fmt_num(q * u)}，但總價為 {fmt_num(t)}"))
+    return probs
+
+
+# ---------------------------------------------------------------- Excel 報表
+
+FILL = {
+    OK: PatternFill("solid", fgColor="E2F0D9"),
+    DIFF: PatternFill("solid", fgColor="F8CBAD"),
+    CHECK: PatternFill("solid", fgColor="FFE699"),
+    CONFIRMED: PatternFill("solid", fgColor="E2F0D9"),  # 與「一致」同為綠色
+    FIXED: PatternFill("solid", fgColor="E2F0D9"),
+    EXCLUDED: PatternFill("solid", fgColor="E7E6E6"),
+    NOTREG: PatternFill("solid", fgColor="E4DFEC"),
+}
+HEAD_FILL = PatternFill("solid", fgColor="D9E1F2")
+
+
+def _sheet(wb, title, headers, widths):
+    ws = wb.create_sheet(title)
+    ws.append(headers)
+    for c, w in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(c)].width = w
+        cell = ws.cell(1, c)
+        cell.font = Font(bold=True)
+        cell.fill = HEAD_FILL
+    ws.freeze_panes = "A2"
+    return ws
+
+
+def _add_crop(ws, img, row, col, tmpdir, idx):
+    if img is None or img.size == 0:
+        return
+    h, w = img.shape[:2]
+    scale = min(45 / h, 260 / w, 1.0)
+    small = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    p = Path(tmpdir) / f"c{idx}.png"
+    cv2.imencode(".png", small)[1].tofile(str(p))
+    xl = XLImage(str(p))
+    ws.add_image(xl, f"{get_column_letter(col)}{row}")
+    ws.row_dimensions[row].height = max(ws.row_dimensions[row].height or 15, small.shape[0] * 0.78 + 4)
+
+
+def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overrides | None" = None,
+                 register: "Register | None" = None, first_round: bool = False):
+    """first_round=True：第一輪檢查（登錄系統前、只和清冊比對），不列減損單相關的欄位與工作表。"""
+    ledger = ledger or []
+    wb = Workbook()
+    ws0 = wb.active
+    ws0.title = "總覽"
+    excluded = [r for r in rows if r[2] == EXCLUDED]
+    notreg = [r for r in rows if r[2] == NOTREG]
+    rows = [r for r in rows if r[2] not in SKIPPED]
+    cnt = {k: sum(1 for r in rows if r[2] == k) for k in STATUSES}
+    unmatched = [it for it in ledger if not it.matched_by]
+    extra = "、".join(s for s in (f"{len(excluded)} 頁已抽除" if excluded else "",
+                                  f"{len(notreg)} 頁系統無法登錄" if notreg else "") if s)
+    summary = [  # (標題, 值, 底色)
+        ("檢查階段", "第一輪檢查（登錄系統前，和清冊比對）" if first_round else "第二輪比對（和減損單、清冊比對）", None),
+        ("產生時間", dt.datetime.now().strftime("%Y-%m-%d %H:%M"), None),
+        ("需求單頁數", f"{len(rows)}（另有 {extra}，不列入）" if extra else len(rows), None),
+        ("　全部一致", cnt[OK], OK),
+        ("　有不一致", cnt[DIFF], DIFF),
+        ("　需人工確認", cnt[CHECK], CHECK),
+        ("　已人工確認無誤", cnt[CONFIRMED], CONFIRMED),
+        ("　已修改（紙本已更正）", cnt[FIXED], FIXED),
+    ]
+    if not first_round:
+        summary += [
+            ("減損單品項數", len(ledger), None),
+            ("　沒有對應需求單的品項", len(unmatched), None),
+            ("　減損單本身有疑義", len(self_probs), None),
+        ]
+    summary += [
+        ("清冊品項數", len(register) if register is not None else "（未提供清冊，入帳日期未比對）", None),
+        ("", "", None),
+        ("說明", "「不一致」：需求單、減損單、清冊之間的數字、日期、編號或文字不同，說明欄會寫出是哪一方不同。"
+         if not first_round else "「不一致」：需求單和清冊的數字、日期、編號或文字不同，或清冊上已不是現存。", None),
+        ("", "「需確認」：辨識不確定或差異很小，請看「欄位明細」中的掃描圖判斷。", None),
+        ("", "「已確認無誤」：程式判定有問題，但已由人工檢查標記為無異常（說明欄保留原判定）。", None),
+        ("", "「已修改」：需求單確實有錯，已在紙本上更正（說明欄保留原判定）。", None),
+        ("", "本報表由程式自動比對，文字辨識仍可能出錯，最終請以人工確認為準。", None),
+    ]
+    for i, (a, b, k) in enumerate(summary, 1):
+        ws0.append((a, b))
+        if k:
+            ws0.cell(i, 2).fill = FILL[k]
+    ws0.column_dimensions["A"].width = 26
+    ws0.column_dimensions["B"].width = 80
+
+    head1 = ["掃描檔", "頁", "編號-分號(辨識)", "結果", "說明"]
+    if not first_round:
+        head1 += ["減損單檔", "減損單頁", "減損單號"]
+    ws1 = _sheet(wb, "需求單結果", head1, [26, 5, 24, 12, 80, 22, 8, 14][:len(head1)])
+    order = {DIFF: 0, CHECK: 1, FIXED: 2, CONFIRMED: 3, OK: 4}
+    for f, item, res, note in sorted(rows, key=lambda r: (order[r[2]], r[0].file, r[0].page)):
+        line = [f.file, f.page, f.key if f.ok else "", res, note]
+        if not first_round:
+            line += [item.file if item else "", item.page if item else "", item.doc_no if item else ""]
+        ws1.append(line)
+        ws1.cell(ws1.max_row, 4).fill = FILL[res]
+        ws1.cell(ws1.max_row, 5).alignment = Alignment(wrap_text=True, vertical="top")
+
+    head2 = ["掃描檔", "頁", "編號-分號", "欄位", "需求單(辨識)"] + ([] if first_round else ["減損單"]) + \
+            ["清冊", "結果", "說明", "掃描圖（僅非一致列）"]
+    ws2 = _sheet(wb, "欄位明細", head2, [26, 5, 24, 10, 26] + ([] if first_round else [26]) + [26, 12, 40, 40])
+    res_col, img_col = len(head2) - 2, len(head2)
+    with tempfile.TemporaryDirectory() as tmp:
+        n = 0
+        for d in details:
+            f, item, fname, fv, lv, res, why = d[:7]
+            rv = d[7] if len(d) > 7 else None
+            line = [f.file, f.page, item.key if item else f.key, fname, fv]
+            if not first_round:
+                line.append("—" if lv is None else lv)
+            ws2.append(line + ["—" if rv is None else rv, res, why])
+            r = ws2.max_row
+            ws2.cell(r, res_col).fill = FILL[res]
+            if res != OK:
+                n += 1
+                _add_crop(ws2, f.crops.get(fname), r, img_col, tmp, n)
+        ws2.auto_filter.ref = f"A1:{get_column_letter(img_col - 1)}{ws2.max_row}"
+
+        if not first_round:
+            ws3 = _sheet(wb, "減損單未對應", ["減損單檔", "頁", "減損單號", "編號-分號", "名稱", "廠牌/型式", "說明"],
+                         [22, 5, 14, 24, 24, 24, 30])
+            for it in unmatched:
+                ws3.append([it.file, it.page, it.doc_no, it.key, it.name, it.brand_model, "沒有對應的報廢需求單"])
+                ws3.cell(ws3.max_row, 7).fill = FILL[CHECK]
+
+            ws4 = _sheet(wb, "減損單自我檢查", ["減損單檔", "頁", "減損單號", "編號-分號", "問題"], [22, 5, 14, 24, 60])
+            for it, msg in self_probs:
+                ws4.append([it.file, it.page, it.doc_no, it.key, msg])
+                ws4.cell(ws4.max_row, 5).fill = FILL[CHECK]
+
+        if notreg:
+            ws6 = _sheet(wb, "無法登錄", ["掃描檔", "頁", "編號-分號", "標記時間", "原因"], [26, 5, 24, 18, 50])
+            for f, _item, _res, _note in notreg:
+                ws6.append([f.file, f.page, f.key if f.ok else "", ov.notreg_time(f) if ov else "",
+                            (ov.notreg_reason(f) if ov else "") or "系統無法登錄"])
+                ws6.cell(ws6.max_row, 5).fill = FILL[NOTREG]
+
+        if excluded:
+            ws5 = _sheet(wb, "已抽除", ["掃描檔", "頁", "編號-分號(辨識)", "抽除時間", "說明"], [26, 5, 24, 18, 40])
+            for f, _item, _res, note in excluded:
+                ws5.append([f.file, f.page, f.key if f.ok else "", ov.excluded_time(f) if ov else "", note])
+                ws5.cell(ws5.max_row, 5).fill = FILL[EXCLUDED]
+
+        wb.save(out)
+
+
+# ---------------------------------------------------------------- main
+
+
+def default_report_path(first_round: bool = False) -> Path:
+    return HERE / f"{'第一輪檢查' if first_round else '比對結果'}_{dt.datetime.now():%Y%m%d_%H%M%S}.xlsx"
+
+
+def collect(paths, default_dir: Path, exts=(".pdf",)):
+    if paths:
+        return [Path(p) for p in paths]
+    default_dir.mkdir(exist_ok=True)
+    return sorted(p for p in default_dir.iterdir()
+                  if p.suffix.lower() in exts and not p.name.startswith("~$"))  # ~$ 是 Excel 開啟中的暫存檔
+
+
+def main():
+    ap = argparse.ArgumentParser(description="比對報廢需求單掃描檔與物品減損單")
+    ap.add_argument("--forms", nargs="*", help="報廢需求單掃描 PDF（預設：需求單掃描 資料夾內全部 PDF）")
+    ap.add_argument("--ledger", nargs="*", help="物品減損單 PDF（預設：減損單 資料夾內全部 PDF）")
+    ap.add_argument("--register", nargs="*", help="財產／物品清冊 Excel（預設：清冊 資料夾內全部 Excel，選填）")
+    ap.add_argument("--out", help="輸出 Excel 檔名（預設：比對結果_日期時間.xlsx）")
+    ap.add_argument("--debug", action="store_true", help="輸出每頁的格線辨識圖到 debug 資料夾")
+    ap.add_argument("--first", action="store_true",
+                    help="第一輪檢查：登錄系統前，只和清冊比對（不需要減損單），並輸出登錄清單")
+    a = ap.parse_args()
+
+    form_files = collect(a.forms, HERE / "需求單掃描")
+    register = load_register(collect(a.register, HERE / "清冊", REGISTER_EXTS))
+    if a.first:
+        ledger_files, ledger = [], None
+        if not form_files or register is None:
+            print("第一輪檢查需要：「需求單掃描」資料夾的掃描 PDF，以及「清冊」資料夾的財產／物品清冊 Excel。")
+            return 1
+    else:
+        ledger_files, ledger = collect(a.ledger, HERE / "減損單"), []
+        if not form_files or not ledger_files:
+            print("請把報廢需求單掃描 PDF 放到「需求單掃描」資料夾，物品減損單 PDF 放到「減損單」資料夾後再執行。")
+            return 1
+    for p in ledger_files:
+        items = read_ledger(p)
+        print(f"讀取減損單 {p.name}：{len(items)} 筆品項")
+        ledger += items
+    print(f"讀取清冊：{len(register)} 筆" if register is not None else "未提供清冊（入帳日期不比對）")
+
+    debug_dir = None
+    if a.debug:
+        debug_dir = HERE / "debug"
+        debug_dir.mkdir(exist_ok=True)
+    forms = []
+    for p in form_files:
+        print(f"辨識需求單 {p.name} …")
+        forms += read_forms(p, debug_dir)
+
+    # 套用之前在介面上做的抽除與人工確認
+    ov = Overrides(HERE / OVERRIDE_FILE)
+    rows, details = match(forms, ledger, ov, register)
+    rows, details = apply_overrides(rows, details, ov)
+    self_probs = ledger_self_check(ledger or [])
+    out = Path(a.out) if a.out else default_report_path(a.first)
+    write_report(out, forms, ledger, rows, details, self_probs, ov, register, first_round=a.first)
+
+    cnt = {k: sum(1 for r in rows if r[2] == k) for k in (*STATUSES, *SKIPPED)}
+    print(f"\n完成：一致 {cnt[OK]}、不一致 {cnt[DIFF]}、需確認 {cnt[CHECK]}、已人工確認 {cnt[CONFIRMED]}、"
+          f"已修改 {cnt[FIXED]}、無法登錄 {cnt[NOTREG]}、已抽除 {cnt[EXCLUDED]}" +
+          ("" if a.first else f"；減損單未對應 {sum(1 for it in ledger if not it.matched_by)} 筆"))
+    print(f"報表：{out}")
+    if a.first:
+        text, included, skipped, _kind = registration_list(rows, register)
+        lst = out.with_name(out.stem + "_登錄清單.txt")
+        lst.write_text(text + "\n", "utf-8")
+        print(f"登錄清單（{len(included)} 頁）：{lst}")
+        for row, why in skipped:
+            print(f"  沒列入：{row[0].file} 第{row[0].page}頁 {row[0].key}：{why}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

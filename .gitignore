@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# PyInstaller build output (打包exe.bat)
+build/
+發佈/
+*.spec
+
+# Real data: scans, registers, disposal forms, OCR cache (contains scan images)
+需求單掃描/
+清冊/
+減損單/
+辨識暫存/
+物品減損單.pdf
+報廢需求單-範例.docx
+
+# Generated reports and lists
+比對結果_*.xlsx
+第一輪檢查_*.xlsx
+*_登錄清單.txt
+
+# Local state
+人工確認紀錄.json
+介面設定.json
+
+# Office / LibreOffice lock files
+~$*
+.~lock.*#

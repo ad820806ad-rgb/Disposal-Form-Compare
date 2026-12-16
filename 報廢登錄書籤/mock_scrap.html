@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>模擬減損頁（假資料）</title>
+<!-- 報廢批次登錄書籤的測試頁。依欄位偵察結果做的假頁面，全部是假資料（從移動書籤的測試頁複製來，多了報廢的設定視窗）。
+     mock_scrap.html              用 scrap.js（原始碼）；按頁面下方「執行書籤」
+     ?src=min                     用 _test_min.js（壓縮後、瀏覽器實際執行的內容；先跑 build.py）
+     &kind=goods  物品頁（欄位名稱和財產頁不同）
+     &hiddencb=1  暫存後核取方塊只是藏起來＋停用
+     &codemode=sel|dbl|all  選編號視窗的點選方式
+     &stuck=000002,000005  這些分號勾不上
+     &autotest=1  報廢批次登錄（見最下面）；&autotest=2 貼上移動單清單應被拒絕
+     結果寫在 #result -->
+<style>body{font:14px sans-serif;margin:16px}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #ccc;padding:3px 6px}
+th{background:#eee}.box{border:1px solid #999;padding:8px;margin:8px 0}.row{display:flex;gap:6px;align-items:center;margin:2px 0}
+#pick{position:fixed;top:60px;left:120px;width:560px;background:#fff;border:2px solid #555;padding:10px;z-index:1300}
+.lst{border:1px solid #aaa;width:220px;height:180px;overflow:auto}.lst ul{list-style:none;margin:0;padding:0}
+.lst [role=button]{padding:2px 6px;cursor:pointer}.lst [role=button]:hover{background:#e7f5ff}
+#sizeList{position:absolute;background:#fff;border:1px solid #888;list-style:none;margin:0;padding:0}
+#sizeList li{padding:2px 12px;cursor:pointer}
+#setDlg{position:fixed;top:80px;left:160px;width:460px;background:#fff;border:2px solid #555;padding:10px;z-index:1300}
+.ac{position:relative;display:inline-block}.lbx{position:absolute;left:0;top:100%;background:#fff;border:1px solid #888;list-style:none;margin:0;padding:0;z-index:1400;min-width:160px}
+.lbx li{padding:2px 8px;cursor:pointer}</style></head><body>
+<button type="button">XX財產管理系統</button>
+<div class="box"><b>編輯移動單資料</b><br>
+<input name="row.orgCode"> <input name="row.orgName" readonly> <input name="row.caseName"> <textarea name="row.remark"></textarea>
+<button type="submit" onclick="alert('不應該被按到：儲存');return false">儲存</button></div>
+<table style="display:none"><thead><tr><th>管理機關</th><th>移動單號</th><th>案名</th><th>操作</th></tr></thead><tbody><tr><td>x</td><td>x</td><td>x</td><td>x</td></tr></tbody></table>
+<b>移動單明細</b> <button type="button">搜尋條件</button>
+<table><thead><tr><th>財產性質</th><th>財產編號/財產名稱</th><th>分號</th><th>機關自訂分類</th><th>新保管單位</th><th>新保管人</th><th>新存置地點</th><th>操作</th></tr></thead>
+<tbody><tr><td>一般</td><td>3140101/筆記型電腦</td><td>000001</td><td></td><td>第二大隊</td><td>某某</td><td>3F</td><td><button aria-label="編輯"></button></td></tr></tbody></table>
+
+<div class="box" role="dialog" id="addDlg">
+  <div><button type="button" aria-label="Close">×</button> <span>1 批次勾選移動資料</span> <span>2 確認</span></div>
+  <div class="row"><span>財產編號/財產名稱</span><button type="button" onclick="openPick('財產編號')">請選擇</button>
+    <span>分號</span><input name="master.ppCodeSemStart" maxlength="7"> ~ <input name="master.ppCodeSemEnd" maxlength="7"></div>
+  <div id="more" style="display:none">
+    <div class="row"><div><span>保管單位</span></div><div><button type="button" onclick="openPick('保管單位')">請選擇</button></div></div>
+    <div class="row"><div><span>保管人</span></div><div><button type="button" onclick="openPick('保管人')">請選擇</button></div></div>
+    <div class="row"><div><span>存置地點</span></div><div><button type="button" onclick="alert('不應該被按到：存置地點')">請選擇</button></div></div>
+  </div>
+  <div class="row"><button type="button" id="moreBtn" onclick="toggleMore()">更多條件</button>
+    <button type="button" onclick="if(!NOCLEAR){cond={};semClear();showCond();}">清除</button>
+    <button type="button" onclick="search()">搜尋</button>
+    <button type="button" id="made">已建立 0 筆異動明細</button></div>
+  <div id="condShow" style="color:#555"></div>
+  <div class="row"><button type="button" onclick="go(0)">第一頁</button> <button type="button" id="prev" onclick="go(page-1)">上一頁</button>
+    <span>第 <span class="MuiAutocomplete-root"><input role="combobox" id="pgInp" size="2"><button type="button" aria-label="Open">▾</button></span>
+    / <span id="pgN">1</span> 頁，每頁 <span class="MuiAutocomplete-root" style="position:relative"><input role="combobox" id="sizeInp" size="3" value="10"><button type="button" aria-label="Open" onclick="openSize(this)">▾</button></span> 筆</span>
+    <button type="button" id="next" onclick="go(page+1)">下一頁</button> <button type="button" onclick="go(99)">最後一頁</button></div>
+  <table id="res"><thead><tr><th><input type="checkbox" name="thCheck0"></th><th>財產性質</th><th>財產編號/財產名稱</th><th>分號</th><th>機關自訂分類</th><th>保管單位</th><th>保管人</th><th>存置地點</th><th>存置地點說明</th></tr></thead><tbody></tbody></table>
+  已勾選 <b id="cnt">0</b> 筆
+  <div><span>step1 批次勾選移動資料</span> <button type="button" onclick="openSet()">設定異動資料</button>
+  <button type="submit" onclick="alert('不應該被按到：下一步');return false">下一步</button></div>
+</div>
+
+<div id="pick" role="dialog" style="display:none">
+  <div class="row"><b id="pkHead"></b> <button type="button" aria-label="close" onclick="closePick()">✕</button></div>
+  <div class="row"><span>關鍵字搜尋</span><input name="master.keyword" id="kw">
+    <button type="submit" id="pkSearch" style="display:none" onclick="codeKw=document.getElementById('kw').value.trim();setTimeout(renderPick,300);return false">搜尋</button>
+    <label id="pkDis"><input type="checkbox" name="master.isIncludeDisabled">含停用代碼</label></div>
+  <div class="row">
+    <div class="lst"><div id="leftHead">待選欄位</div><div id="leftUl"></div></div>
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <button type="button" id="aAll" onclick="moveAll()"><svg width="12" height="12"><path d="M0 0L6 6L0 12M6 0L12 6L6 12" stroke="#000" fill="none"/></svg></button>
+      <button type="button" id="aOne" onclick="moveSel()"><svg width="12" height="12"><path d="M3 0L9 6L3 12" stroke="#000" fill="none"/></svg></button>
+      <button type="button" id="aBack"><svg width="12" height="12"><path d="M9 0L3 6L9 12" stroke="#000" fill="none"/></svg></button>
+      <button type="button" id="aClear" onclick="picked=[];renderPick()"><svg width="12" height="12"><path d="M6 0L0 6L6 12M12 0L6 6L12 12" stroke="#000" fill="none"/></svg></button>
+    </div>
+    <div class="lst"><div>已選欄位</div><div id="rightUl"></div></div>
+  </div>
+  <div class="row"><button type="button" onclick="closePick()">關閉</button> <button type="submit" onclick="okPick();return false">確定</button></div>
+</div>
+
+<!-- 設定異動資料：「輸入批次移動設定」視窗（依偵察結果 B）。三個下拉像 MUI Autocomplete：打字篩選、點選項才算選好 -->
+<div id="setDlg" role="dialog" style="display:none">
+  <div class="row"><b>輸入批次移動設定</b> <button type="button" aria-label="Close" onclick="closeSet()">×</button></div>
+  <div class="row"><span>*新保管單位</span><label><input type="checkbox" name="setMaster.isSameCustody" onchange="syncSame()">同原保管單位及保管人</label></div>
+  <div class="row"><span class="ac"><input role="combobox" aria-controls="lb1" data-opts="units" placeholder="請選擇…"><button type="button" aria-label="Open">▾</button></span></div>
+  <div class="row"><span>*新保管人</span><span class="ac"><input role="combobox" aria-controls="lb2" data-opts="keepers" placeholder="請選擇…"><button type="button" aria-label="Open">▾</button></span></div>
+  <div class="row"><span>*新存置地點</span><label><input type="checkbox" name="setMaster.isSameLocation" onchange="syncSame()">同原存置地點</label></div>
+  <div class="row"><span class="ac"><input role="combobox" aria-controls="lb3" data-opts="locs" placeholder="請選擇…"><button type="button" aria-label="Open">▾</button></span></div>
+  <div class="row"><label><input type="checkbox" name="setMaster.isSameLocationNote">同原存置地點說明</label><textarea name="setMaster.newLocationNote"></textarea></div>
+  <div class="row"><button type="button" onclick="closeSet()">關閉</button> <button type="submit" onclick="okSet();return false">確定</button></div>
+  <div id="setErr" class="Mui-error" style="color:#c92a2a"></div>
+</div>
+
+<!-- &scrap=1：報廢（減損）的設定視窗「輸入批次異動設定」（依偵察結果）：一個「*處理方式」下拉、顯示異動類別／減損原因、唯讀的預估變賣收入 -->
+<div id="scrapDlg" role="dialog" style="display:none">
+  <div class="row"><b>輸入批次異動設定</b> <button type="button" aria-label="close" onclick="closeScrap()">×</button></div>
+  <div class="row"><span>異動類別</span> <span>減損</span> <span>減損原因</span> <span>報廢</span></div>
+  <div class="row"><span>*處理方式</span><span class="ac"><input role="combobox" aria-controls="lb9" data-opts="ways" placeholder="請選擇…"><button type="button" aria-label="Open">▾</button></span></div>
+  <div class="row"><span>預估變賣收入</span><input name="master.sellAmount" readonly></div>
+  <div class="row"><button type="button" onclick="closeScrap()">關閉</button> <button type="submit" onclick="okScrap();return false">確定</button></div>
+  <div id="scrapErr" class="Mui-error" style="color:#c92a2a"></div>
+</div>
+
+<pre id="result"></pre>
+<script>
+var Q = new URLSearchParams(location.search), FULL = Q.get('full') === '1', KEEP = Q.get('keep') === '1';
+/* 假資料：[編號, 分號, 名稱, 保管單位, 保管人] */
+var DATA = [
+  ['3140101-03', '000001', '筆記型電腦', '第一大隊', '王小明'],
+  ['3140101-03', '000002', '筆記型電腦', '12第一大隊', '王小明'],
+  ['3140101-03', '000003', '桌上型電腦', '第一大隊', '王小明'],
+  ['5010105-01', '000123', '雷射印表機', '第三大隊', '王小明'],
+  ['3140101-03', '000005', '螢幕', '第一大隊', '王小明'],
+  ['3140101-03', '000006', '螢幕', '第一大隊', '王小明'],
+  ['3140101-03', '000007', '螢幕', '第一大隊', '王小明'],
+  ['3140101-03', '000008', '螢幕', '第一大隊', '王小明'],
+  ['3140101-03', '000009', '螢幕', '第一大隊', '王小明'],
+  ['3140101-03', '000010', '螢幕', '第一大隊', '王小明'],
+  ['3140101-03', '000050', '投影機', '第一大隊', '王小明'],
+  ['3140101-03', '000051', '投影機', '第一大隊', '王小明'],
+  ['3140101-03', '000060', '冰箱', '第一大隊', '李大華'],
+  ['3140101-03', '000061', '冷氣', '第三大隊', '王小明'],
+  /* 物品編號以英文字母結尾：A、B 是不同件，分號相同（使用者回報的情況） */
+  ['501030101A', '000834', '桌', '第一大隊', '王小明'],
+  ['501030101B', '000834', '桌', '第一大隊', '王小明']
+];
+/* 跳出視窗的選項：保管人「帳號 姓名」（同名兩位）、保管單位「代碼 名稱」 */
+var OPTS = {
+  '保管人': ['00001-0001 王小明', '00004-0002 王小明', '00007-0003 王小華', '00009-0001 李大華', '00011-0002 陳美玲'],
+  '保管單位': ['01 第一大隊', '02 第二大隊', '03 第三大隊', '40 資訊室', '41 秘書室']
+};
+var page = 0, size = 10, shown = false, checked = {}, cond = {}, pickLabel = '', picked = [], kwTimer = 0;
+var FLAKY = Q.get('flaky') === '1', dropNext = false;
+/* &stale=1：連續快速點擊只留下最後一個（使用者回報 58 筆只勾上 4 筆）；&many=1：多 60 筆要勾的 */
+var STALE = Q.get('stale') === '1', snapshot = {}, MANY = Q.get('many') === '1';
+if (MANY) {
+  for (var mi = 100; mi < 160; mi++) { DATA.push(['3140101-03', '000' + mi, '椅子', '第一大隊', '王小明']); }
+}
+/* &residual=1：上一次的搜尋條件還留著；&noclear=1：「清除」按鈕清不掉條件（要在跳出視窗裡移除） */
+var NOCLEAR = Q.get('noclear') === '1';
+var STUCK = (Q.get('stuck') || '').split(',').filter(Boolean);
+if (Q.get('residual') === '1') { cond = { '保管人': ['00007-0003 王小華'], '保管單位': ['03 第三大隊'] }; }
+function strip(s) { return s.replace(/^[\d-]+\s*/, ''); }
+/* 選擇財產編號視窗的選項：「編號 名稱」（從假資料取不重複的編號） */
+OPTS['財產編號'] = [];
+DATA.forEach(function (d) { if (!OPTS['財產編號'].some(function (o) { return o.split(' ')[0] === d[0]; })) { OPTS['財產編號'].push(d[0] + ' ' + d[2]); } });
+var SEM = { a: '', z: '' }, saved = {}, madeN = 0, codeKw = '';
+function semEls() { return [document.querySelector('[name$="CodeSemStart"]'), document.querySelector('[name$="CodeSemEnd"]')]; }
+function semClear() { semEls().forEach(function (e) { e.value = ''; }); }
+function rows() {
+  return DATA.filter(function (d) {
+    return (!cond['保管人'] || cond['保管人'].some(function (o) { return strip(o) === d[4]; })) &&
+      (!cond['保管單位'] || cond['保管單位'].some(function (o) { return strip(o) === strip(d[3]); })) &&
+      (!cond['財產編號'] || !cond['財產編號'].length || cond['財產編號'].some(function (o) { return o.split(' ')[0] === d[0]; })) &&
+      (!SEM.a || +d[1] >= +SEM.a) && (!SEM.z || +d[1] <= +SEM.z);
+  });
+}
+function toggleMore() {
+  var m = document.getElementById('more'), open = m.style.display === 'none';
+  m.style.display = open ? '' : 'none';
+  document.getElementById('moreBtn').textContent = open ? '較少條件' : '更多條件';
+}
+function showCond() { document.getElementById('condShow').textContent = JSON.stringify(cond); }
+function search() {  /* 模擬伺服器延遲 */
+  var s = semEls(); SEM = { a: s[0].value.trim(), z: s[1].value.trim() };
+  shown = true; checked = {}; setTimeout(function () { go(0); }, 200);
+}
+function go(p) {
+  var R = rows(), last = Math.max(0, Math.ceil(R.length / size) - 1);
+  page = Math.max(0, Math.min(p, last));
+  if (!KEEP) { checked = {}; }
+  document.getElementById('pgInp').value = page + 1;
+  document.getElementById('pgN').textContent = last + 1;
+  document.getElementById('next').disabled = page >= last;
+  document.getElementById('prev').disabled = page <= 0;
+  var tb = document.querySelector('#res tbody');
+  tb.innerHTML = '';
+  dropNext = FLAKY;
+  if (!shown) { return; }
+  R.slice(page * size, page * size + size).forEach(function (d, k) {
+    var i = DATA.indexOf(d), tr = document.createElement('tr');
+    var code = FULL ? d[0] : d[0].split('-')[0];
+    /* 已設定異動資料（暫存）的列：還在，但沒有核取方塊（使用者說明） */
+    /* &hiddencb=1：暫存的列核取方塊沒有真的刪掉，只是藏起來＋停用（使用者回報的情況） */
+    var savedBox = Q.get('hiddencb') === '1' ? '<span style="display:none"><input type="checkbox" disabled></span>' : '';
+    tr.innerHTML = '<td>' + (saved[i] ? savedBox : '<input type="checkbox" name="check' + k + '">') + '</td><td>一般</td><td>' + code + '/' + d[2] +
+      '</td><td>' + d[1] + '</td><td></td><td>' + d[3] + '</td><td>' + d[4] + '</td><td>2F</td><td></td>';
+    var cb = tr.querySelector('input');
+    tr.setAttribute('data-i', i);
+    if (saved[i]) { tb.appendChild(tr); return; }
+    cb.checked = !!checked[i];
+    cb.addEventListener('change', function () {
+      /* &stuck=000002,000005：這些分號的核取方塊勾不上（勾了馬上被系統取消） */
+      if (STUCK.indexOf(d[1]) >= 0) { setTimeout(function () { cb.checked = false; }, 0); return; }
+      if (STALE) {
+        /* &stale=1：像真實系統（React）——用畫面上次更新時的勾選狀態算新狀態，下一個 microtask 才更新；
+           同一輪連續點好幾個，只有最後一個會留下 */
+        var next = Object.assign({}, snapshot), v = cb.checked;
+        next[i] = v;
+        cb.checked = !!snapshot[i];  /* 受控元件：先還原，等狀態更新再畫 */
+        Promise.resolve().then(function () { checked = next; snapshot = Object.assign({}, checked); syncBoxes(); count(); });
+        return;
+      }
+      checked[i] = cb.checked; count();
+      if (dropNext && cb.checked) {  /* &flaky=1：重現使用者回報——載入後第一次勾選會被系統取消 */
+        dropNext = false;
+        setTimeout(function () { checked[i] = false; cb.checked = false; count(); }, 100);
+      }
+    });
+    tb.appendChild(tr);
+  });
+  count();
+}
+/* 表頭全選：這一頁全部勾／全部取消（一次更新）；&nohead=1：全選沒反應 */
+document.querySelector('[name="thCheck0"]').addEventListener('change', function () {
+  var h = this, v = h.checked;
+  if (Q.get('nohead') === '1') { h.checked = false; return; }
+  var next = Object.assign({}, snapshot);
+  document.querySelectorAll('#res tbody tr').forEach(function (tr) { next[tr.getAttribute('data-i')] = v; });
+  Promise.resolve().then(function () { checked = next; syncBoxes(); count(); });
+});
+function syncBoxes() {
+  document.querySelectorAll('#res tbody tr').forEach(function (tr) { var c = tr.querySelector('input'); if (c) { c.checked = !!checked[tr.getAttribute('data-i')]; } });
+}
+function count() {
+  snapshot = Object.assign({}, checked); document.getElementById('cnt').textContent = Object.keys(checked).filter(function (k) { return checked[k]; }).length; }
+/* 跳出視窗：打字即時篩選（延遲 300ms，像伺服器查詢）；點名字就移到已選欄位 */
+/* label＝'財產編號'：「選擇財產編號」視窗——關鍵字欄 master.queryStr、要按視窗裡的「搜尋」才篩選、左邊標題「財產編號（可選）」 */
+var KWNAME = '';
+function openPick(label) {
+  pickLabel = label; picked = (cond[label] || []).slice(); codeKw = ''; sel = {};
+  var code = label === '財產編號', kw = document.getElementById('kw');
+  if (!KWNAME) { KWNAME = kw.getAttribute('name'); }
+  kw.setAttribute('name', code ? 'master.queryStr' : KWNAME);
+  document.getElementById('pkHead').textContent = code ? '選擇財產編號' : '搜尋-' + label;
+  document.getElementById('pkSearch').style.display = code ? '' : 'none';
+  /* &sbdisabled=1：搜尋鈕要等關鍵字輸入後（React 晚一點更新）才能按（使用者回報「沒按到搜尋」） */
+  document.getElementById('pkSearch').disabled = code && Q.get('sbdisabled') === '1';
+  document.getElementById('pkDis').style.display = code ? 'none' : '';
+  kw.value = '';
+  document.getElementById('pick').style.display = '';
+  renderPick();
+}
+/* 清單項目用一般 div（真實系統的偵察結果裡沒有 li／role）；帳號和姓名分開兩個 span。
+   &dbl=1：點一下只是選取（反白），要雙擊才加入；&allarrows=1：箭頭按鈕永遠可以按（不會變灰） */
+var DBL = Q.get('dbl') === '1', ALLARROWS = Q.get('allarrows') === '1', sel = {};
+function renderPick() {
+  var kw = pickLabel === '財產編號' ? codeKw : document.getElementById('kw').value.trim();
+  var L = OPTS[pickLabel].filter(function (o) { return o.indexOf(kw) >= 0 && picked.indexOf(o) < 0; });
+  function row(o, side) {
+    var p = o.split(' ');
+    return '<div class="item' + (sel[o] ? ' sel' : '') + '" data-o="' + o + '" data-s="' + side + '" style="padding:2px 6px;cursor:pointer;' +
+      (sel[o] ? 'background:#d0ebff' : '') + '"><span>' + p[0] + '</span> <span>' + p[1] + '</span></div>';
+  }
+  document.getElementById('leftHead').textContent = pickLabel === '財產編號' ? '財產編號 ︵可選︶' : kw ? '待選欄位︵已篩選︶' : '待選欄位';
+  document.getElementById('leftUl').innerHTML = L.map(function (o) { return row(o, 'L'); }).join('');
+  document.getElementById('rightUl').innerHTML = picked.map(function (o) { return row(o, 'R'); }).join('');
+  var anySelL = L.some(function (o) { return sel[o]; }), anySelR = picked.some(function (o) { return sel[o]; });
+  var allOn = ALLARROWS || codeMode() === 'dbl', cm = codeMode();
+  document.getElementById('aAll').disabled = !allOn && !L.length;
+  document.getElementById('aOne').disabled = cm === 'all' || (!allOn && !anySelL);
+  document.getElementById('aBack').disabled = cm === 'all' || (!allOn && !anySelR);
+  document.getElementById('aClear').disabled = cm === 'all' || (!allOn && !picked.length);
+}
+document.getElementById('kw').addEventListener('input', function () {
+  if (pickLabel === '財產編號') {  /* 選編號視窗要按「搜尋」才篩選 */
+    if (Q.get('sbdisabled') === '1') { var v = this.value.trim(); setTimeout(function () { document.getElementById('pkSearch').disabled = !v; }, 150); }
+    return;
+  }
+  clearTimeout(kwTimer); kwTimer = setTimeout(renderPick, 300);
+});
+function moveItem(b) {
+  var o = b.getAttribute('data-o');
+  if (b.getAttribute('data-s') === 'L') { picked.push(o); } else { picked.splice(picked.indexOf(o), 1); }
+  sel = {};
+  renderPick();
+}
+/* &codemode=：只影響選編號視窗（使用者回報：點一下只會選取、不會加入）
+   sel＝點一下選取，要按「>」才加入；dbl＝點一下選取、雙擊加入（箭頭不會變灰）；all＝點了沒反應，只能按「>>」 */
+var CODEMODE = Q.get('codemode') || '';
+function codeMode() { return pickLabel === '財產編號' ? CODEMODE : ''; }
+document.getElementById('pick').addEventListener('click', function (e) {
+  var b = e.target.closest('[data-o]');
+  if (!b) { return; }
+  var cm = codeMode();
+  if (cm === 'all') { return; }
+  if (DBL || cm === 'sel' || cm === 'dbl') { var o = b.getAttribute('data-o'); sel[o] = !sel[o]; renderPick(); } else { moveItem(b); }
+});
+document.getElementById('pick').addEventListener('dblclick', function (e) {
+  var b = e.target.closest('[data-o]');
+  if (b && (DBL || codeMode() === 'dbl')) { moveItem(b); }
+});
+function moveAll() { document.querySelectorAll('#leftUl [data-o]').forEach(function (b) { picked.push(b.getAttribute('data-o')); }); sel = {}; renderPick(); }
+function moveSel() { document.querySelectorAll('#leftUl [data-o]').forEach(function (b) { var o = b.getAttribute('data-o'); if (sel[o]) { picked.push(o); } }); sel = {}; renderPick(); }
+function okPick() { cond[pickLabel] = picked.slice(); showCond(); closePick(); }
+function closePick() { document.getElementById('pick').style.display = 'none'; }
+
+/* ---- 設定異動資料視窗 ----
+   &samechk=1：「同原保管單位及保管人」「同原存置地點」預設勾著（書籤要先取消，下拉才能選） */
+var SOPTS = { units: ['01 第一大隊', '02 第二大隊', '03 第三大隊'],
+  keepers: ['00004-0002 王大明', '00005-0001 陳小美', '00006-0001 王大明華'],
+  locs: ['保管單位', '保管單位倉庫', '辦公室'] };
+/* &dupopt=1：系統資料重複——新保管人有兩個「王大明」、新存置地點有兩個「保管單位」（書籤應選第一個、警告、不停） */
+if (Q.get('dupopt') === '1') {
+  SOPTS.keepers.splice(1, 0, '00009-0007 王大明');
+  SOPTS.locs.push('保管單位');
+}
+window.__sets = [];
+function setCombos() { return Array.prototype.slice.call(document.querySelectorAll('#setDlg input[role=combobox]')); }
+function syncSame() {
+  var c = setCombos(), a = document.querySelector('[name="setMaster.isSameCustody"]').checked, b = document.querySelector('[name="setMaster.isSameLocation"]').checked;
+  c[0].disabled = a; c[1].disabled = a; c[2].disabled = b;
+}
+var SCRAP = true;
+SOPTS.ways = ['01 銷毀', '02 變賣', '03 廢棄', '04 移撥'];
+function scrapCombo() { return document.querySelector('#scrapDlg input[role=combobox]'); }
+function closeScrap() { document.getElementById('scrapDlg').style.display = 'none'; document.querySelectorAll('.lbx').forEach(function (l) { l.remove(); }); }
+function okScrap() {
+  var c = scrapCombo();
+  if (!c.value || c.value !== c.getAttribute('data-sel')) { document.getElementById('scrapErr').textContent = '請選擇處理方式'; return; }
+  var ids = Object.keys(checked).filter(function (k) { return checked[k]; });
+  ids.forEach(function (i) { saved[i] = { u: '', k: '', l: c.value }; });
+  window.__sets.push({ rows: ids.map(function (i) { return DATA[i][0] + '/' + DATA[i][1]; }), u: '處理方式', k: c.value, l: '' });
+  madeN += ids.length;
+  document.getElementById('made').textContent = '已建立 ' + madeN + ' 筆異動明細';
+  checked = {}; closeScrap(); go(page);
+}
+function openSet() {
+  if (!Object.keys(checked).some(function (k) { return checked[k]; })) { alert('請先勾選'); return; }
+  if (SCRAP) {
+    var sc = scrapCombo(); sc.value = ''; sc.removeAttribute('data-sel');
+    document.getElementById('scrapErr').textContent = '';
+    setTimeout(function () { document.getElementById('scrapDlg').style.display = ''; }, 150);
+    return;
+  }
+  setCombos().forEach(function (c) { c.value = ''; c.removeAttribute('data-sel'); });
+  document.querySelector('[name="setMaster.isSameCustody"]').checked = Q.get('samechk') === '1';
+  document.querySelector('[name="setMaster.isSameLocation"]').checked = Q.get('samechk') === '1';
+  document.getElementById('setErr').textContent = '';
+  syncSame();
+  setTimeout(function () { document.getElementById('setDlg').style.display = ''; }, 150);
+}
+function closeSet() { document.getElementById('setDlg').style.display = 'none'; document.querySelectorAll('.lbx').forEach(function (l) { l.remove(); }); }
+function showOpts(inp, all) {
+  var old = document.getElementById(inp.getAttribute('aria-controls'));
+  if (old) { old.remove(); }
+  var t = all ? '' : inp.value.trim(), ul = document.createElement('ul');
+  ul.id = inp.getAttribute('aria-controls'); ul.className = 'lbx'; ul.setAttribute('role', 'listbox');
+  ul.innerHTML = SOPTS[inp.getAttribute('data-opts')].filter(function (o) { return o.indexOf(t) >= 0; })
+    .map(function (o) { return '<li role="option">' + o + '</li>'; }).join('');
+  ul.addEventListener('click', function (e) {
+    var li = e.target.closest('[role=option]');
+    clearTimeout(inp._t);  /* 選好就不要再重開選單（真實的下拉選完會關起來） */
+    inp.value = li.textContent; inp.setAttribute('data-sel', li.textContent); ul.remove();
+  });
+  inp.parentNode.appendChild(ul);
+}
+setCombos().concat([scrapCombo()]).forEach(function (inp) {
+  inp.addEventListener('input', function () { inp.removeAttribute('data-sel'); clearTimeout(inp._t); inp._t = setTimeout(function () { showOpts(inp, false); }, 150); });
+  inp.nextElementSibling.addEventListener('click', function () { showOpts(inp, true); });
+});
+function okSet() {
+  var c = setCombos(), same = document.querySelector('[name="setMaster.isSameCustody"]').checked;
+  var bad = c.filter(function (x) { return !x.disabled && (!x.value || x.value !== x.getAttribute('data-sel')); });
+  if (bad.length) { document.getElementById('setErr').textContent = '請選擇必填欄位'; return; }
+  var ids = Object.keys(checked).filter(function (k) { return checked[k]; });
+  ids.forEach(function (i) { saved[i] = { u: same ? '(同原)' : c[0].value, k: same ? '(同原)' : c[1].value, l: c[2].value }; });
+  window.__sets.push({ rows: ids.map(function (i) { return DATA[i][0] + '/' + DATA[i][1]; }), u: c[0].value, k: c[1].value, l: c[2].value });
+  madeN += ids.length;
+  document.getElementById('made').textContent = '已建立 ' + madeN + ' 筆異動明細';
+  checked = {}; closeSet(); go(page);
+}
+/* 每頁筆數：像 MUI Autocomplete，按 Open 才出現選項 */
+function openSize(btn) {
+  var old = document.getElementById('sizeList');
+  if (old) { old.remove(); return; }
+  var ul = document.createElement('ul');
+  ul.id = 'sizeList'; ul.setAttribute('role', 'listbox');
+  ul.innerHTML = ['10', '20', '50', '100'].map(function (n) { return '<li role="option">' + n + '</li>'; }).join('');
+  ul.addEventListener('click', function (e) {
+    var li = e.target.closest('[role=option]');
+    size = +li.textContent; document.getElementById('sizeInp').value = li.textContent; ul.remove(); go(0);
+  });
+  btn.parentNode.appendChild(ul);
+}
+go(0);
+
+/* 清單（假）：和工具「複製給財產系統」同格式 */
+var LIST = ['#PTOOL財產移動', '編號\t分號\t名稱\t保管人\t移出單位\t移入單位',
+  '3140101-03\t000001\t筆記型電腦\t王小明\t第一大隊\t第二大隊',
+  '3140101－03\t2\t筆記型電腦\t王小明\t第一大隊\t第二大隊',
+  '5010105-01\t000123\t雷射印表機\t王小明\t第一大隊\t第二大隊',
+  '3140101-03\t000005\t螢幕\t王小明\t第一大隊\t第二大隊',
+  '3140101-04\t000005\t螢幕\t王小明\t第一大隊\t第二大隊',
+  '3140101-03\t000050\t投影機\t王小明\t第一大隊\t第二大隊',
+  '6000000-01\t000001\t不存在\t王小明\t第一大隊\t第二大隊'].join('\n');
+if (Q.get('bad') === '1') { LIST = LIST.replace(/\t第一大隊\t/g, '\t第九大隊\t'); }  /* &bad=1：系統裡沒有這個單位 */
+if (MANY) { for (var mj = 100; mj < 160; mj++) { LIST += '\n3140101-03\t000' + mj + '\t椅子\t王小明\t第一大隊\t第二大隊'; } }
+
+/* &kind=goods：物品移動頁。故意讓欄位名稱和財產頁不同（分號欄、關鍵字欄），測試書籤不依賴財產頁的名稱。
+   &wrongkind=1：物品頁，但清單是財產（應該提示類別不符） */
+if (Q.get('kind') === 'goods') {
+  var GMAP = function (s) { return s.replace(/3140101([-－])03/g, '0010203$101').replace(/3140101-04/g, '0010203-02').replace(/5010105-01/g, '0020105-02'); };
+  DATA.forEach(function (d) { d[0] = GMAP(d[0]); }); OPTS['財產編號'] = OPTS['財產編號'].map(GMAP);
+  if (Q.get('wrongkind') !== '1') { LIST = GMAP(LIST).replace('#PTOOL財產移動', '#PTOOL物品移動'); }
+  document.querySelectorAll('th').forEach(function (th) { if (!th.querySelector('input')) { th.textContent = th.textContent.replace(/財產/g, '物品'); } });
+  document.querySelectorAll('[name="master.ppCodeSemStart"],[name="master.ppCodeSemEnd"]').forEach(function (e) {
+    e.setAttribute('name', e.getAttribute('name').replace('pp', 'gd'));
+  });
+  document.getElementById('kw').setAttribute('name', 'query.searchText');
+  document.title = '模擬物品移動頁（假資料）';
+}
+
+function runBookmarklet() {
+  var s = document.createElement('script');
+  /* ?src=min：壓縮版；?src=其他檔名：直接載入那個檔（例如比較舊版） */
+  s.src = Q.get('src') === 'min' ? '_test_min.js' : (Q.get('src') || 'scrap.js');
+  document.body.appendChild(s);
+  return s;
+}
+window.alert = function (m) { (window.__alerts = window.__alerts || []).push(m); };
+var out = [];
+function finish() {
+  out.push('ALERTS: ' + JSON.stringify(window.__alerts || []));
+  document.getElementById('result').textContent = out.join('\n');
+}
+function whenIdle(fn) {
+  var t0 = Date.now();
+  (function poll() { if (window.__pscrap.busy && Date.now() - t0 < 120000) { setTimeout(poll, 300); return; } fn(); })();
+}
+function panel() { return document.getElementById('pscrap-panel'); }
+function msg() { return panel().querySelector('[data-r="msg"]').innerText; }
+function bsnap(label) {
+  out.push('== ' + label + '  已建立=' + madeN + '  設定次數=' + window.__sets.length,
+    window.__sets.map(function (s) { return '  設定：' + s.rows.join(',') + ' → ' + s.k; }).join('\n'),
+    'MSG: ' + msg(), 'BLIST: ' + panel().querySelector('[data-r="blist"]').innerText);
+}
+/* &autotest=1：貼上清單 → 沒填處理方式應提示 → 填處理方式 → 開始 → 再跑一次（不應重做）→ 複製結果。
+   &dm=…：處理方式（預設「銷毀」）；&manual=1：處理方式「報廢品」找不到，模擬使用者手動選「02 變賣」，後面的批次應直接用它；
+   &wrongkind=1：清單類別和頁面不同（應停下來） */
+if (Q.get('autotest') === '1') {
+  try { sessionStorage.clear(); } catch (e) { }
+  var goods = Q.get('kind') === 'goods', lk = (goods ? '物品' : '財產');
+  if (Q.get('wrongkind') === '1') { lk = goods ? '財產' : '物品'; }
+  var STEXT = Q.get('btext') || ['#PTOOL' + lk + '報廢', '3140101-03 1-3,5', '3140101-03 999', '9999999-99 1', '3140101-03 50', '5010105-01 123'].join('\n');
+  if (goods) { STEXT = GMAP(STEXT); }
+  var DM = Q.get('dm') || '銷毀', manualSeen = 0;
+  if (Q.get('manual') === '1') {
+    DM = '報廢品';
+    (function watch() {
+      var p = panel();
+      if (p && /請手動選擇處理方式/.test(msg())) {
+        manualSeen++;
+        out.push('（看到提示：' + msg().slice(0, 30) + '…，模擬使用者手動選「02 變賣」）');
+        var c = scrapCombo();
+        c.nextElementSibling.click();
+        Array.prototype.filter.call(document.querySelectorAll('#lb9 [role=option]'), function (li) { return /變賣/.test(li.textContent); })[0].click();
+      }
+      if (!window.__done) { setTimeout(watch, 300); }
+    })();
+  }
+  runBookmarklet().onload = function () {
+    var p = panel();
+    p.querySelector('[data-r="bin"]').value = STEXT;
+    p.querySelector('[data-a="bparse"]').click();
+    out.push('沒填處理方式：MSG: ' + msg());
+    p.querySelector('[data-r="dm"]').value = DM;
+    var tRun = Date.now();
+    p.querySelector('[data-a="brun"]').click();
+    whenIdle(function () {
+      out.push('第一次用時（測試頁量的）: ' + ((Date.now() - tRun) / 1000).toFixed(1) + ' 秒');
+      bsnap('第一次');
+      p.querySelector('[data-a="brun"]').click();
+      whenIdle(function () {
+        bsnap('第二次（不應重做）');
+        p.querySelector('[data-a="bcopy"]').click();
+        out.push('== 複製結果', p.querySelector('[data-r="bout"]').value, 'MSG: ' + msg(),
+          '面板處理方式=' + p.querySelector('[data-r="dm"]').value + '  手動提示次數=' + manualSeen);
+        window.__done = 1;
+        finish();
+      });
+    });
+  };
+}
+/* &autotest=2：貼上移動單的清單（工具格式、紙本批次格式）應被拒絕 */
+if (Q.get('autotest') === '2') {
+  try { sessionStorage.clear(); } catch (e) { }
+  runBookmarklet().onload = function () {
+    var p = panel();
+    p.querySelector('[data-r="dm"]').value = '銷毀';
+    p.querySelector('[data-r="bin"]').value = LIST;
+    p.querySelector('[data-a="bparse"]').click();
+    out.push('移動單清單：MSG: ' + msg());
+    p.querySelector('[data-r="bin"]').value = '3140101-03 1-3 第二大隊 王大明';
+    p.querySelector('[data-a="bparse"]').click();
+    out.push('紙本移動格式：MSG: ' + msg());
+    p.querySelector('[data-r="bin"]').value = '3140101-03 1-3\n3140101-03 0000007';
+    p.querySelector('[data-a="bparse"]').click();
+    out.push('自己打的（沒有標題行）：MSG: ' + msg(), 'BLIST: ' + p.querySelector('[data-r="blist"]').innerText);
+    finish();
+  };
+}
+</script>
+<p><button type="button" onclick="runBookmarklet()">執行書籤（等同點書籤）</button></p>
+</body></html>
