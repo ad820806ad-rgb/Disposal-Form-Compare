@@ -28,3 +28,4 @@ build/
 # Office / LibreOffice lock files
 ~$*
 .~lock.*#
+smoke_shots/

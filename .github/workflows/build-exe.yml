@@ -35,6 +35,22 @@ jobs:
           exit /b 0
       - name: 確認程式能載入（匯入核心模組）
         run: python -c "import 報廢比對, 比對介面; print('import ok')"
+      - name: 介面自動測試（假資料：審核、快捷鍵、拖移、視窗大小，並截圖）
+        run: python tests/ui_smoke.py smoke_shots
+      - name: 打包的 exe 能開啟（開 8 秒後自動關閉）
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "發佈\報廢需求單比對\報廢需求單比對.exe" -ArgumentList "--smoke-exit","8" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "exe 90 秒內沒有關閉（可能啟動時出錯）" }
+          if ($p.ExitCode -ne 0) { throw "exe 結束碼 $($p.ExitCode)" }
+          Write-Host "exe 正常啟動、關閉"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 介面測試截圖
+          path: smoke_shots
+          retention-days: 7
+          if-no-files-found: ignore
       - name: 讀版本（比對介面.py 的 VERSION）
         shell: bash
         run: echo "VERSION=$(python -c 'import re,io;print(re.search(r"^VERSION = \"([^\"]+)\"", io.open("比對介面.py",encoding="utf-8").read(), re.M).group(1))')" >> "$GITHUB_ENV"

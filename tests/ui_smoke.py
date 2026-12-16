@@ -1,0 +1,330 @@
+"""介面自動測試：用假資料（22 頁需求單、清冊）跑完第一輪，操作審核模式、快捷鍵、拖移、右鍵選單、
+不同視窗大小，檢查結果並截圖。Windows（GitHub Actions）和 Linux（Xvfb）都能跑。
+
+用法：python tests/ui_smoke.py [截圖資料夾]
+失敗時結束碼不是 0。
+"""
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+WIN = sys.platform == "win32"
+if not WIN:  # Linux 沒有 Windows 文字辨識：用假模組（這個測試不辨識）
+    for name in ("winrt", "winrt.windows", "winrt.windows.globalization", "winrt.windows.graphics",
+                 "winrt.windows.graphics.imaging", "winrt.windows.media", "winrt.windows.media.ocr",
+                 "winrt.windows.storage", "winrt.windows.storage.streams"):
+        sys.modules[name] = mock.MagicMock()
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+
+import 報廢比對 as core  # noqa: E402
+import 比對介面 as ui  # noqa: E402
+
+SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "smoke_shots")
+SHOTS.mkdir(parents=True, exist_ok=True)
+core.HERE = Path(tempfile.mkdtemp(prefix="ui_smoke_"))  # 人工確認紀錄、報表、版面設定都寫到暫存資料夾
+FONTS = (["C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/mingliu.ttc",
+          "C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/arial.ttf"] if WIN else
+         ["/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"])
+FONT = next((f for f in FONTS if Path(f).exists()), None)
+
+
+def _tt(size):
+    return ImageFont.truetype(FONT, size) if FONT else ImageFont.load_default()
+
+if not WIN:
+    ui.UI_FONT = "WenQuanYi Zen Hei"
+    ui._font = _tt
+    ui.App.state = lambda self, *a: None
+    ui.App.iconbitmap = lambda self, *a, **k: None
+ui.os.startfile = lambda p: None
+
+FIELDS = ["編號", "分號", "名稱", "廠牌", "型式", "單價", "購置日期", "入帳日期"]
+
+
+def make_form(i, vals):
+    W, H = 900, 1500
+    im = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(im)
+    ft, fl, fv = (_tt(s) for s in (34, 24, 30))
+    d.text((W // 2 - 150, 80), "財產報廢需求單", fill="black", font=ft)
+    d.text((60, 150), "申請單位：總務處　　申請日期：115/12/10", fill="black", font=fl)
+    x0, y0, cw, rh = 60, 520, 195, 80  # 表格在頁面中段：測試「自動捲到欄位」
+    boxes = {}
+    for k, fname in enumerate(FIELDS):
+        r, c = divmod(k, 2)
+        lx, ly = x0 + c * 2 * cw, y0 + r * rh
+        d.rectangle([lx, ly, lx + cw, ly + rh], outline="black", width=2)
+        d.rectangle([lx + cw, ly, lx + 2 * cw, ly + rh], outline="black", width=2)
+        d.text((lx + 14, ly + 24), fname, fill="black", font=fl)
+        d.text((lx + cw + 14, ly + 20), vals.get(fname, ""), fill=(30, 40, 120), font=fv)
+        boxes[fname] = ((lx, ly, cw, rh), (lx + cw, ly, cw, rh))
+    d.text((x0, y0 + 4 * rh + 40), "報廢原因：老舊故障，維修不符經濟效益", fill="black", font=fl)
+    for k, t in enumerate(("保管人", "單位主管", "財產管理")):
+        d.text((x0 + k * 290, H - 160), t, fill="black", font=fl)
+    arr = np.array(im)
+    crops = {f: arr[b[1][1]:b[1][1] + b[1][3], b[1][0]:b[1][0] + b[1][2]].copy() for f, b in boxes.items()}
+    f = core.FormResult(file="需求單掃描_1215.pdf", page=i + 1, ok=True, values=dict(vals), crops=crops,
+                        boxes=boxes, preview=arr, scale=1.0)
+    f.ocr_key = f.key
+    return f
+
+
+def make_data():
+    base = [("3140101-03", str(180 + k), "個人電腦", "ASUS", "D500SE", "25800", "108/03/15", "108/04/02") for k in range(14)]
+    base += [("3140208-11", str(k), "雷射印表機", "HP", "M404dn", "12500", "106/09/01", "106/09/20") for k in range(1, 9)]
+    forms, items = [], []
+    for i, b in enumerate(base):
+        vals = dict(zip(FIELDS, b))
+        rv, status = dict(vals), "現存"
+        if i == 3:
+            rv["單價"] = "28500"
+        if i == 6:
+            vals["購置日期"] = "1O8/03/1"
+        if i == 15:
+            vals["名稱"] = "印表機"
+        if i == 9:
+            status = "減損"
+        if i == 18:
+            rv["廠牌"] = "EPSON"
+        forms.append(make_form(i, vals))
+        items.append(core.RegisterItem("財產", "財產清冊_1210.xlsx", i + 2, status, rv))
+    return forms, core.Register(items)
+
+
+class Smoke:
+    def __init__(self):
+        self.app = ui.App()
+        if WIN:
+            self.app.state("normal")  # 程式預設最大化；測試要自己調大小
+        self.app.geometry("1440x900+0+0")
+        print("螢幕", self.app.winfo_screenwidth(), "x", self.app.winfo_screenheight(), "字型", FONT, flush=True)
+        self.fails, self.steps, self.n = [], [], 0
+
+    def check(self, cond, what):
+        print(("  ok   " if cond else "  FAIL ") + what, flush=True)
+        if not cond:
+            self.fails.append(what)
+
+    def settle(self, ms=400):
+        end = time.time() + ms / 1000
+        while time.time() < end:
+            self.app.update()
+            time.sleep(0.02)
+
+    def shot(self, name):
+        self.settle(300)
+        self.n += 1
+        out = SHOTS / f"{self.n:02d}_{name}.png"
+        a = self.app
+        try:
+            if WIN:
+                from PIL import ImageGrab
+                x, y = a.winfo_rootx(), a.winfo_rooty()
+                ImageGrab.grab((x, y, x + a.winfo_width(), y + a.winfo_height()), all_screens=True).save(out)
+            else:
+                subprocess.run(["import", "-window", "root", "-crop",
+                                f"{a.winfo_width()}x{a.winfo_height()}+0+0", str(out)], check=True)
+        except Exception as e:  # 截圖失敗不算測試失敗
+            print("  (截圖失敗)", e)
+
+    def resize(self, w, h):
+        self.app.geometry(f"{w}x{h}+0+0")
+        self.settle(700)
+
+    def key(self, ch):
+        self.app.canvas.focus_force()
+        self.app.update()
+        self.app.canvas.event_generate(f"<KeyPress-{ch}>")
+        self.settle(250)
+
+    def feed(self, forms, register):
+        a = self.app
+        a.first_round = True
+        a.lbl_round.configure(text="第一輪檢查")
+        a.tree_f["displaycolumns"] = ["field", "form", "reg", "res", "why"]
+        rows, det = core.match(forms, None, a.ov, register)
+        by = {}
+        for d in det:
+            by.setdefault(id(d[0]), []).append(d)
+        a.t0 = time.time()
+        a._handle(("total", len(forms), 0))
+        for i, (f, row) in enumerate(zip(forms, rows)):
+            a._handle(("page_start", i, f.file, f.page, f.preview))
+            a._handle(("page_done", i, row, by.get(id(f), [])))
+        a._handle(("done", None, [], [], register))
+        self.settle(500)
+
+    def field_xy(self, fname):
+        """欄位值格中心在畫面（canvas 視窗）上的座標。"""
+        a = self.app
+        f = a.results[a.shown][0][0]
+        x, y, w, h = f.boxes[fname][1]
+        k = f.scale * a._zoom
+        return int((x + w / 2) * k - a.canvas.canvasx(0)), int((y + h / 2) * k - a.canvas.canvasy(0))
+
+    def run(self):
+        a = self.app
+        forms, register = make_data()
+        self.settle(800)
+        self.shot("start_empty")
+
+        print("辨識中的旋轉圖示")
+        a._busy(True)
+        a._handle(("page_start", 0, forms[0].file, 1, forms[0].preview))
+        self.settle(300)
+        self.check(a.spin_prog.job is not None and a.spin_prog.winfo_ismapped(), "進度列的圓環在轉")
+        self.check(a.spin_page.job is not None and a.spin_page.winfo_ismapped(), "預覽標題旁的圓環在轉（這頁辨識中）")
+        self.shot("spinner")
+        for tv in (a.tree,):
+            tv.delete(*tv.get_children())
+        a._row_order, a.raw_pages, a.shown = [], {}, None
+        a._busy(False)
+        self.check(a.spin_prog.job is None and not a.spin_prog.winfo_ismapped(), "完成後圓環收起來")
+
+        print("第一輪結果")
+        self.feed(forms, register)
+        self.check(a._pending() == 5, f"待處理 5 頁（實際 {a._pending()}）")
+        self.check(a.btn_review1.winfo_ismapped(), "步驟面板有「開始審核」")
+        self.shot("list_1440")
+
+        print("視窗大小")
+        for w, h in ((1024, 640), (1280, 760), (1920, 1080), (1440, 900)):
+            self.resize(w, h)
+            right = a.btn_folders.winfo_rootx() + a.btn_folders.winfo_width() - a.winfo_rootx()
+            bar_end = a.step_bar.winfo_rootx() + a.step_bar.winfo_width() - a.winfo_rootx()
+            self.check(right <= a.winfo_width() + 1, f"{w}x{h}：右上按鈕沒有被擠出視窗（{right} ≤ {a.winfo_width()}）")
+            self.check(bar_end <= a.btn_folders.winfo_rootx() - a.winfo_rootx(), f"{w}x{h}：步驟條沒有蓋到按鈕")
+            act_end = max(b.winfo_rootx() + b.winfo_width() for b in (a.btn_exclude, a.btn_unmark)) - a.winfo_rootx()
+            self.check(act_end <= a.winfo_width(), f"{w}x{h}：預覽下方的按鈕都看得到（{act_end} ≤ {a.winfo_width()}）")
+            self.shot(f"list_{w}x{h}")
+
+        print("換頁自動捲到有問題的欄位")
+        a._jump(3)  # 第 4 頁：單價不一致，表格在頁面中段
+        self.settle(500)
+        top = a.canvas.yview()[0]
+        self.check(top > 0.05, f"預覽沒有停在文件頂端（yview {top:.2f}）")
+        x, y = self.field_xy("單價")
+        self.check(0 < y < a.canvas.winfo_height(), f"「單價」欄位在預覽畫面裡（y={y}，高 {a.canvas.winfo_height()}）")
+
+        print("審核模式＋快捷鍵 W／S／A／D")
+        a.enter_review()
+        self.settle(600)
+        self.check(a._in_review and a.review_panel.winfo_ismapped(), "進入審核模式")
+        self.shot("review")
+        first = a.shown
+        p0 = a._pending()
+        self.key("a")
+        self.check(a._pending() == p0 - 1, f"A＝已修改，待處理 {p0} → {a._pending()}")
+        self.check(a.shown != first, "處理完自動跳下一筆")
+        self.key("w")
+        self.check(a.shown == first, f"W＝回到上一筆（剛處理過的），第 {a.shown} 筆")
+        self.check(a._row_status(first) == ui.FIXED, "上一筆現在是「已修改」")
+        self.shot("review_back_to_done")
+        self.key("a")
+        self.check(a._row_status(first) in (ui.DIFF, ui.CHECK) and a._pending() == p0, "在已處理的頁再按 A＝取消已修改")
+        self.key("s")
+        second = a.shown
+        self.check(second != first and a._row_status(second) in (ui.DIFF, ui.CHECK), "S＝下一筆未處理")
+        self.key("d")
+        self.check(a._row_status(second) == ui.CONFIRMED, "D＝整頁標記為無異常")
+        self.check(a._pending() == p0 - 1, f"待處理剩 {a._pending()}")
+        a.exit_review()
+        self.settle(300)
+        before = {i: a._row_status(i) for i in a.results}
+        a.ent_search.focus_force()
+        a.update()
+        a.ent_search.event_generate("<KeyPress-a>")
+        self.settle(200)
+        after = {i: a._row_status(i) for i in a.results}
+        self.check(before == after, f"搜尋框裡打字不會觸發快捷鍵（{[i for i in a.results if before[i] != after[i]]}）")
+        a.var_search.set("")
+        self.settle(200)
+
+        print("拖移快速操作")
+        a._jump(18)  # 第 19 頁：廠牌不一致
+        self.settle(500)
+        st0 = a._row_status(18)
+        x, y = self.field_xy("廠牌")
+        c = a.canvas
+        c.event_generate("<ButtonPress-1>", x=x, y=y)
+        self.settle(200)
+        for dy in range(0, 90, 15):
+            c.event_generate("<B1-Motion>", x=x, y=y - dy)
+        self.settle(200)
+        self.check(bool(c.find_withtag("gesture")), "拖移時顯示四個方向的動作")
+        self.shot("gesture_up")
+        c.event_generate("<ButtonRelease-1>", x=x, y=y - 90)
+        self.settle(300)
+        self.check(st0 in (ui.DIFF, ui.CHECK) and a._row_status(18) == ui.FIXED, f"往上拖＝已修改（{st0} → {a._row_status(18)}）")
+        self.check(not c.find_withtag("gesture"), "放開後提示消失")
+        a._jump(15)  # 第 16 頁：名稱需確認／不一致
+        self.settle(500)
+        x, y = self.field_xy("名稱")
+        c.event_generate("<ButtonPress-1>", x=x, y=y)
+        for dy in range(0, 90, 15):
+            c.event_generate("<B1-Motion>", x=x, y=y + dy)
+        c.event_generate("<ButtonRelease-1>", x=x, y=y + 90)
+        self.settle(300)
+        self.check(a._row_status(15) == ui.CONFIRMED, f"往下拖＝這個欄位無異常（{a._row_status(15)}）")
+        c.event_generate("<ButtonPress-1>", x=x, y=y)
+        c.event_generate("<ButtonRelease-1>", x=x + 5, y=y + 5)
+        self.settle(200)
+        self.check(a.sel_field == "名稱", "只是點一下＝選取欄位，不做事")
+
+        print("右鍵選單")
+        items = a._canvas_menu_items("名稱")
+        labels = [it[0] for it in items if it]
+        self.check(any("這個欄位標記為無異常" in t for t in labels) and any("抽除此頁" in t for t in labels)
+                   and any("更正編號" in t for t in labels), "右鍵選單有欄位、整頁、更正、抽除等動作")
+        self.check(any(it and it[1] == "unmark" and it[2] for it in items), "已標記的頁可以「取消標記」")
+
+        print("快捷鍵設定")
+        dlg = a.open_keys_dialog()
+        self.settle(400)
+        self.shot("keys_dialog")
+        dlg.destroy()
+        a.keys["fixed"] = "f"
+        a._save_layout()
+        saved = json.loads((core.HERE / ui.LAYOUT_FILE).read_text(encoding="utf-8"))
+        self.check(saved.get("keys", {}).get("fixed") == "f", "快捷鍵存進 介面設定.json")
+        tgt = next(i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK))
+        a._jump(tgt)
+        self.settle(300)
+        self.key("f")
+        self.check(a._row_status(tgt) == ui.FIXED, f"改成 F 之後按 F＝已修改（第 {tgt + 1} 頁：{a._row_status(tgt)}）")
+
+        print("審核全部做完")
+        a.enter_review()
+        self.settle(300)
+        for _ in range(10):
+            if a._pending():
+                self.key("d")
+        self.check(a._pending() == 0, "全部處理完")
+        self.check("全部處理完了" in a.lbl_rv_key.cget("text"), "審核面板顯示「全部處理完了」")
+        self.shot("review_done")
+        a.exit_review()
+        self.settle(300)
+        self.check(a._view == 1, "步驟條自動換到「登錄系統」")
+        self.shot("step2")
+
+        a.destroy()
+        return not self.fails
+
+
+if __name__ == "__main__":
+    try:
+        ok = Smoke().run()
+    except Exception:
+        traceback.print_exc()
+        ok = False
+    print("全部通過" if ok else "有失敗", flush=True)
+    sys.exit(0 if ok else 1)
