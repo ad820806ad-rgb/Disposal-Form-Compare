@@ -49,6 +49,9 @@ CARDS = [
 ]
 
 
+MIN_ZOOM, MAX_ZOOM = 0.5, 4.0   # 預覽圖 Ctrl+滾輪縮放範圍（相對符合寬度）
+MAX_PREVIEW_PX = 4400           # 放大後預覽圖最寬幾像素（太大會慢）
+CROP_MAX_H = 110                # 欄位放大圖最高幾像素
 LAYOUT_FILE = "介面設定.json"  # 分隔線位置、資料夾設定有沒有展開
 # 欄位表排序：有問題的排前面
 FIELD_ORDER = {DIFF: 0, CHECK: 1, CONFIRMED: 2, FIXED: 2, OK: 3}
@@ -284,8 +287,13 @@ class App(tk.Tk):
         self.dirty = False      # 報表產生後又有人工確認變更
         self.multi_files = False
         self._photo = None
-        self._img_h = 0
-        self._zoom = 1.0
+        self._img_h = self._img_w = 0
+        self._zoom = 1.0        # 預覽圖實際顯示倍率（相對 preview 圖）
+        self._uzoom = 1.0       # 使用者縮放（Ctrl+滾輪），1＝符合寬度
+        self._crop_photo = None
+        self._field_from_canvas = False  # 欄位是在預覽圖上點選的：不要自動捲動
+        self._row_order = []    # 需求單清單所有列（含檔名列）依原本順序；篩選時用來排回去
+        self._filter = None     # 只顯示這個結果（點上方統計數字）；None＝全部
         self._resize_job = None
         self.font_tag = _font(20)
         self.font_banner = _font(40)
@@ -295,6 +303,12 @@ class App(tk.Tk):
         self.after(100, self._poll)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<FocusIn>", self._on_focus_in)
+        # 快速鍵（只在主視窗；對話框裡不會觸發）
+        self.bind("<F3>", lambda e: self.goto_pending(1))
+        self.bind("<Shift-F3>", lambda e: self.goto_pending(-1))
+        self.bind("<Control-f>", lambda e: (self.ent_search.focus_set(), self.ent_search.select_range(0, "end")))
+        self.bind("<Control-F>", lambda e: (self.ent_search.focus_set(), self.ent_search.select_range(0, "end")))
+        self.bind("<Control-0>", lambda e: self.reset_zoom())
 
     # ---------- 版面
     def _build(self):
@@ -370,8 +384,11 @@ class App(tk.Tk):
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
         for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, NOTREG, EXCLUDED):
-            c = tk.Label(line, text="", bg=BG[key], fg=FG[key], font=(UI_FONT, 10, "bold"), padx=8, pady=1)
+            c = tk.Label(line, text="", bg=BG[key], fg=FG[key], font=(UI_FONT, 10, "bold"), padx=8, pady=1,
+                         cursor="hand2", bd=1, relief="flat")
             c.pack(side="left", padx=(0, 5))
+            c.bind("<Button-1>", lambda e, k=key: self.set_filter(k))
+            Tooltip(c, "點一下只顯示這一類的頁，再點一次顯示全部")
             self.chips[key] = c
         self.btn_report = ttk.Button(line, text="開啟報表", command=self.open_report, state="disabled", width=16)
         self.btn_report.pack(side="right")
@@ -394,6 +411,30 @@ class App(tk.Tk):
         self.nb = left
         f1 = ttk.Frame(left)
         left.add(f1, text="需求單")
+        # 清單上方：搜尋編號、篩選狀態、跳到下一筆待處理
+        tb = ttk.Frame(f1)
+        tb.pack(side="top", fill="x", pady=(2, 4))
+        ttk.Label(tb, text="搜尋編號").pack(side="left")
+        self.var_search = tk.StringVar()
+        self.ent_search = ttk.Entry(tb, textvariable=self.var_search, width=20, font=("Consolas", 10))
+        self.ent_search.pack(side="left", padx=(4, 0))
+        Tooltip(self.ent_search, "打編號或分號的一部分（Ctrl+F），可以空格分開打編號和分號；Esc 清除，Enter 跳到第一筆")
+        self.var_search.trace_add("write", lambda *a: self._apply_filter(keep_shown=False))
+        self.ent_search.bind("<Escape>", lambda e: self.clear_filter())
+        self.ent_search.bind("<Return>", lambda e: self._goto_first_visible())
+        # 篩選中才顯示的第二列：目前的篩選條件、顯示全部
+        self.filter_bar = ttk.Frame(f1)
+        self._filter_anchor = tb
+        self.btn_clear_filter = ttk.Button(self.filter_bar, text="✕ 顯示全部", command=self.clear_filter)
+        self.btn_clear_filter.pack(side="left")
+        self.lbl_filter = ttk.Label(self.filter_bar, text="", foreground=ACCENT)
+        self.lbl_filter.pack(side="left", padx=(6, 0))
+        self.btn_next = ttk.Button(tb, text="下一筆待處理 ▶", command=lambda: self.goto_pending(1))
+        self.btn_next.pack(side="right")
+        Tooltip(self.btn_next, "跳到下一頁「不一致／需確認」的頁（F3）")
+        self.btn_prev = ttk.Button(tb, text="◀", width=3, command=lambda: self.goto_pending(-1))
+        self.btn_prev.pack(side="right", padx=(0, 2))
+        Tooltip(self.btn_prev, "上一筆待處理（Shift+F3）")
         self.tree = self._make_tree(
             f1, [("fix", "已修改", 70), ("page", "頁", 80), ("key", "編號-分號", 230), ("res", "結果", 110),
                  ("note", "說明", 400)])
@@ -433,6 +474,10 @@ class App(tk.Tk):
         self.lbl_page.pack(side="left")
         self.var_follow = tk.BooleanVar(value=True)
         ttk.Checkbutton(head, text="自動顯示最新一頁", variable=self.var_follow).pack(side="right")
+        self.lbl_zoom = ttk.Label(head, text="", foreground="#555", cursor="hand2")
+        self.lbl_zoom.pack(side="right", padx=(0, 10))
+        self.lbl_zoom.bind("<Button-1>", lambda e: self.reset_zoom())
+        Tooltip(self.lbl_zoom, "Ctrl+滾輪放大縮小預覽圖（以滑鼠位置為中心），Shift+滾輪左右捲動；\n點這裡或按 Ctrl+0 回到符合寬度")
         legend = ttk.Frame(head)
         legend.pack(side="right", padx=(0, 10))
         for k, text in ((OK, "沒問題"), (CHECK, "需確認"), (DIFF, "不一致")):
@@ -446,13 +491,17 @@ class App(tk.Tk):
         vp.pack(fill="both", expand=True, pady=(4, 0), padx=(6, 0))
         cf = ttk.Frame(vp)
         vp.add(cf, minsize=120, stretch="always")
-        self.canvas = tk.Canvas(cf, bg="#d9d9d9", highlightthickness=0)
+        self.canvas = tk.Canvas(cf, bg="#d9d9d9", highlightthickness=0, cursor="hand2")
         sb = ttk.Scrollbar(cf, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=sb.set)
+        self.hsb = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)  # 放大時才顯示
+        self.canvas.configure(yscrollcommand=sb.set, xscrollcommand=self.hsb.set)
         sb.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda e: self._schedule_render())
         self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-e.delta // 120 * 3, "units"))
+        self.canvas.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(-e.delta // 120 * 3, "units"))
+        self.canvas.bind("<Control-MouseWheel>", self._on_zoom_wheel)
+        self.canvas.bind("<Button-1>", self._on_canvas_click)
 
         df = ttk.Frame(vp)
         vp.add(df, minsize=170, stretch="always")
@@ -478,6 +527,13 @@ class App(tk.Tk):
         self.btn_notreg.pack(side="left")
         self.btn_exclude = ttk.Button(r2, text="⊘ 抽除此頁", command=self.toggle_exclude, state="disabled", width=12)
         self.btn_exclude.pack(side="left", padx=4)
+        # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
+        self.crop_box = tk.Frame(df, bg="#f4f6f9", highlightthickness=1, highlightbackground="#d0d7e2")
+        self.lbl_crop_title = tk.Label(self.crop_box, text="", bg="#f4f6f9", fg="#333", font=(UI_FONT, 10, "bold"),
+                                       anchor="nw", justify="left", width=10)
+        self.lbl_crop_title.pack(side="left", fill="y", padx=(6, 4), pady=4)
+        self.lbl_crop_img = tk.Label(self.crop_box, bg="#ffffff", bd=0)
+        self.lbl_crop_img.pack(side="left", padx=(0, 6), pady=4)
         self.tree_f = self._make_tree(
             df, [("field", "欄位", 110), ("form", "需求單（辨識）", 170), ("ledger", "減損單", 150), ("reg", "清冊", 150), ("res", "結果", 115), ("why", "說明", 300)],
             selectmode="extended")
@@ -576,6 +632,7 @@ class App(tk.Tk):
         tv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         tv.pack(fill="both", expand=True)
+        tv.scrollbar = sb
         return tv
 
     def _browse(self, var):
@@ -734,6 +791,11 @@ class App(tk.Tk):
             elif not lb.winfo_ismapped() and k in SKIPPED:
                 nxt = getattr(self, "btn_report", None)  # 放回統計數字那一段（排版優先）
                 lb.pack(side="left", padx=(0, 5), **({"before": nxt} if nxt is not None else {}))
+            lb.configure(relief="solid" if self._filter == k else "flat")
+        pending = counts[DIFF] + counts[CHECK]
+        if hasattr(self, "btn_next"):
+            self.btn_next.configure(text=f"下一筆待處理（{pending}）▶" if pending else "沒有待處理 ✓")
+        self._apply_filter()
         if hasattr(self, "cards"):
             self._update_cards()
 
@@ -753,6 +815,10 @@ class App(tk.Tk):
             return
         for tv in (self.tree, self.tree_un, self.tree_self, self.tree_f):
             tv.delete(*tv.get_children())
+        self.tree.delete(*[i for i in self._row_order if self.tree.exists(i)])  # 篩選時被藏起來的列
+        self._row_order = []
+        self._filter = None
+        self.var_search.set("")
         self.results.clear()
         self.raw_pages.clear()
         self.ov = core.Overrides(core.HERE / core.OVERRIDE_FILE)
@@ -1170,11 +1236,16 @@ class App(tk.Tk):
             self.raw_pages[idx] = (name, pno, img)
             if self.multi_files and name != self._last_file:  # 檔案分隔列（不能選）
                 self.tree.insert("", "end", iid=f"file:{idx}", values=("", "檔案", name, "", ""), tags=("filehdr",))
+                self._row_order.append(f"file:{idx}")
             self._last_file = name
             self.tree.insert("", "end", iid=str(idx), values=("", f"第{pno}頁", "", "辨識中…", ""), tags=("running",))
+            self._row_order.append(str(idx))
+            self._apply_filter()
             if self.var_follow.get():
-                self.tree.see(str(idx))
                 self._show(idx)
+                self._apply_filter()  # 正在辨識的這頁一定顯示
+                if self._is_listed(str(idx)):
+                    self.tree.see(str(idx))
         elif kind == "page_done":
             _, idx, row, det = ev
             self.results[idx] = (row, det)
@@ -1241,22 +1312,30 @@ class App(tk.Tk):
         sel = self.tree_f.selection()
         self.sel_field = self.tree_f.item(sel[0], "values")[0] if sel else None
         self._update_action_buttons()
+        self._update_crop()
         self._render()
-        if self.sel_field and self.shown in self.results:  # 捲到該欄位
+        from_canvas, self._field_from_canvas = self._field_from_canvas, False
+        if self.sel_field and self.shown in self.results and not from_canvas:  # 捲到該欄位
             f = self.results[self.shown][0][0]
             box = f.boxes.get(self.sel_field)
             if box and self._img_h:
                 y = box[1][1] * f.scale * self._zoom
                 self.canvas.yview_moveto(max(0, (y - 120) / self._img_h))
+                if self._img_w > self.canvas.winfo_width():  # 放大時也左右捲到該欄位
+                    x = box[1][0] * f.scale * self._zoom
+                    self.canvas.xview_moveto(max(0, (x - 60) / self._img_w))
 
     def _show(self, idx, keep_fields=()):
         if self.shown != idx:
             self.sel_field = None
             self.canvas.yview_moveto(0)
+            self.canvas.xview_moveto(0)
         self.shown = idx
         if idx is None:
             return
-        if self.tree.exists(str(idx)) and self.tree.selection() != (str(idx),):
+        if self._filtering():  # 換頁後，前一頁不符合篩選的就藏起來
+            self._apply_filter()
+        if self._is_listed(str(idx)) and self.tree.selection() != (str(idx),):
             self.tree.selection_set(str(idx))
         self.tree_f.delete(*self.tree_f.get_children())
         if idx in self.results:
@@ -1277,6 +1356,7 @@ class App(tk.Tk):
             name, pno, _ = self.raw_pages[idx]
             self.lbl_page.configure(text=f"{name} 第{pno}頁　辨識中…", foreground=ACCENT)
         self._update_action_buttons()
+        self._update_crop()
         self._render()
 
     def _schedule_render(self):
@@ -1308,7 +1388,8 @@ class App(tk.Tk):
         if img is None:  # 辨識失敗、連影像都轉不出來
             self._show_placeholder("這一頁沒有預覽圖（掃描檔可能有問題），請看下方的說明。")
             return
-        cw = max(200, self.canvas.winfo_width() - 4)
+        fit = max(200, self.canvas.winfo_width() - 4)
+        cw = int(min(fit * self._uzoom, MAX_PREVIEW_PX))
         self._zoom = cw / img.shape[1]
         base = Image.fromarray(img).convert("RGBA")
         over = Image.new("RGBA", base.size, (0, 0, 0, 0))
@@ -1339,12 +1420,209 @@ class App(tk.Tk):
             d.rectangle([0, 0, base.size[0], 70], fill=(47, 111, 214, 200))
             d.text((20, 12), "辨識中…", fill=(255, 255, 255, 255), font=self.font_banner)
         out = Image.alpha_composite(base, over).convert("RGB")
-        out = out.resize((cw, int(out.size[1] * self._zoom)), Image.LANCZOS)
+        # 放大時用 BILINEAR（快，滾輪縮放才跟得上）；縮小用 LANCZOS（清楚）
+        out = out.resize((cw, int(out.size[1] * self._zoom)), Image.BILINEAR if self._zoom > 1 else Image.LANCZOS)
         self._photo = ImageTk.PhotoImage(out)
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, anchor="nw", image=self._photo)
-        self._img_h = out.size[1]
+        self._img_w, self._img_h = out.size
         self.canvas.configure(scrollregion=(0, 0, out.size[0], out.size[1]))
+        zoomed = self._uzoom != 1.0
+        if zoomed and not self.hsb.winfo_manager():
+            self.hsb.pack(side="bottom", fill="x", before=self.canvas)
+        elif not zoomed and self.hsb.winfo_manager():
+            self.hsb.pack_forget()
+        self.lbl_zoom.configure(text=f"縮放 {round(self._uzoom * 100)}%" if zoomed else "Ctrl+滾輪可放大")
+
+    # ---------- 預覽縮放、點選欄位
+    def _on_zoom_wheel(self, e):
+        """Ctrl+滾輪：以滑鼠位置為中心放大縮小。"""
+        if not self._img_w:
+            return
+        old = self._uzoom
+        new = min(MAX_ZOOM, max(MIN_ZOOM, old * (1.25 if e.delta > 0 else 0.8)))
+        if abs(new - 1.0) < 0.05:  # 回到符合寬度時對齊 100%
+            new = 1.0
+        if new == old:
+            return
+        # 滑鼠所在的點在整張圖上的相對位置，縮放後放回滑鼠底下
+        fx = self.canvas.canvasx(e.x) / self._img_w
+        fy = self.canvas.canvasy(e.y) / self._img_h
+        self._uzoom = new
+        self._render()
+        if self._img_w and self._img_h:
+            self.canvas.xview_moveto(max(0.0, fx - e.x / self._img_w))
+            self.canvas.yview_moveto(max(0.0, fy - e.y / self._img_h))
+
+    def reset_zoom(self):
+        if self._uzoom != 1.0:
+            self._uzoom = 1.0
+            self.canvas.xview_moveto(0)
+            self._render()
+
+    def _on_canvas_click(self, e):
+        """在預覽圖上點欄位框：在下方欄位表選取該欄位（並顯示放大的掃描圖）。"""
+        if self.shown not in self.results or not self._zoom:
+            return
+        f = self.results[self.shown][0][0]
+        k = self._zoom * (f.scale or 1.0)
+        x, y = self.canvas.canvasx(e.x) / k, self.canvas.canvasy(e.y) / k
+        hit = None
+        for fname, (lab, val) in f.boxes.items():
+            for bx, by, bw, bh in (val, lab):
+                if bx <= x <= bx + bw and by <= y <= by + bh:
+                    hit = fname
+                    break
+            if hit:
+                break
+        if not hit:
+            return
+        for iid in self.tree_f.get_children():
+            if self.tree_f.item(iid, "values")[0] == hit:
+                self._field_from_canvas = True
+                self.tree_f.selection_set(iid)
+                self.tree_f.see(iid)
+                return
+
+    def _update_crop(self):
+        """選了一個欄位：在欄位表上方顯示該欄位的原始掃描圖（300 DPI，比預覽圖清楚很多）。"""
+        img = None
+        if self.sel_field and self.shown in self.results:
+            img = self.results[self.shown][0][0].crops.get(self.sel_field)
+        if img is None or not getattr(img, "size", 0):
+            if self.crop_box.winfo_manager():
+                self.crop_box.pack_forget()
+            self._crop_photo = None
+            return
+        h, w = img.shape[:2]
+        avail = max(200, self.tree_f.winfo_width() - 130)
+        s = min(CROP_MAX_H / h, avail / w, 1.5)
+        im = Image.fromarray(img).resize((max(1, int(w * s)), max(1, int(h * s))), Image.LANCZOS)
+        self._crop_photo = ImageTk.PhotoImage(im)
+        self.lbl_crop_img.configure(image=self._crop_photo)
+        self.lbl_crop_title.configure(text=f"{self.sel_field}\n掃描原圖")
+        if not self.crop_box.winfo_manager():
+            self.crop_box.pack(side="top", fill="x", pady=(0, 4), before=self.tree_f.scrollbar)
+
+    # ---------- 篩選、搜尋、跳到待處理
+    def _row_status(self, idx):
+        return self._eff(idx)[0][2] if idx in self.results else "running"
+
+    def _search_tokens(self):
+        return [core.norm_code(t) for t in self.var_search.get().split() if core.norm_code(t)]
+
+    def _matches(self, idx):
+        if self._filter is not None and self._row_status(idx) != self._filter:
+            return False
+        tokens = self._search_tokens()
+        if tokens:
+            if idx not in self.results:
+                return False
+            f = self.results[idx][0][0]
+            if not f.ok:
+                return False
+            hay = " ".join({f.key, f.ocr_key or ""})
+            return all(t in hay for t in tokens)
+        return True
+
+    def _filtering(self):
+        return self._filter is not None or bool(self._search_tokens())
+
+    def _is_listed(self, iid):
+        """這一列目前有顯示在清單上（沒有被篩選藏起來）。"""
+        return self.tree.exists(iid) and iid in self.tree.get_children()
+
+    def _apply_filter(self, keep_shown=True):
+        """依篩選、搜尋決定清單顯示哪些列（藏起來的列用 detach，順序照原本的）。
+        keep_shown：正在看的那頁即使不符合也留著（標記後結果變了，不會一下子消失）。"""
+        if not hasattr(self, "tree"):
+            return
+        want, hdr = [], None
+        for iid in self._row_order:
+            if iid.startswith("file:"):
+                hdr = iid
+                continue
+            idx = int(iid)
+            if self._matches(idx) or (keep_shown and idx == self.shown):
+                if hdr:
+                    want.append(hdr)
+                    hdr = None
+                want.append(iid)
+        if list(self.tree.get_children()) != want:
+            self.tree.detach(*self.tree.get_children())
+            for iid in want:
+                self.tree.move(iid, "", "end")
+        on = self._filtering()
+        if on:
+            n = sum(1 for i in want if not i.startswith("file:"))
+            total = sum(1 for i in self._row_order if not i.startswith("file:"))
+            what = "、".join(x for x in (f"只顯示「{self._filter}」" if self._filter else "",
+                                         f"搜尋「{self.var_search.get().strip()}」" if self._search_tokens() else "") if x)
+            self.lbl_filter.configure(text=f"{what}：{n} / {total} 頁")
+            if not self.filter_bar.winfo_manager():
+                self.filter_bar.pack(side="top", fill="x", pady=(0, 4), after=self._filter_anchor)
+        elif self.filter_bar.winfo_manager():
+            self.filter_bar.pack_forget()
+
+    def set_filter(self, status):
+        """點統計數字：只顯示這一類；再點一次（或點別類）切換。"""
+        self._filter = None if self._filter == status else status
+        for k, lb in self.chips.items():
+            lb.configure(relief="solid" if self._filter == k else "flat")
+        self._apply_filter(keep_shown=False)
+        self._ensure_shown_listed()
+
+    def clear_filter(self):
+        self._filter = None
+        for lb in self.chips.values():
+            lb.configure(relief="flat")
+        if self.var_search.get():
+            self.var_search.set("")  # 會觸發 _apply_filter
+        else:
+            self._apply_filter()
+        if self.shown is not None and self._is_listed(str(self.shown)):
+            self.tree.see(str(self.shown))
+
+    def _ensure_shown_listed(self):
+        """正在看的頁被篩掉了：改顯示篩選後的第一頁。"""
+        if self.shown is not None and self._is_listed(str(self.shown)):
+            self.tree.see(str(self.shown))
+            return
+        self._goto_first_visible(focus=False)
+
+    def _goto_first_visible(self, focus=True):
+        first = next((i for i in self.tree.get_children() if i.isdigit()), None)
+        if first is None:
+            return
+        self._jump(int(first))
+        if focus:
+            self.tree.focus_set()
+
+    def _jump(self, idx):
+        if self._running():
+            self.var_follow.set(False)  # 使用者在看別頁，就不要自動跳走
+        self._show(idx)
+        if self._is_listed(str(idx)):
+            self.tree.see(str(idx))
+            self.tree.focus(str(idx))
+
+    def goto_pending(self, step=1):
+        """跳到下一筆（step=-1 上一筆）「不一致／需確認」的頁；到底了從頭繞回來。
+        有篩選時先在篩選結果裡找，篩選結果裡沒有待處理的才取消篩選。"""
+        pend = [i for i in sorted(self.results) if self._row_status(i) in (DIFF, CHECK)]
+        if not pend:
+            self.lbl_prog.configure(text="沒有待處理的頁了")
+            return
+        listed = [i for i in pend if self._is_listed(str(i))]
+        if not listed:
+            self.clear_filter()
+            listed = pend
+        cur = self.shown if self.shown is not None else (-1 if step > 0 else 1 << 30)
+        nxt = [i for i in listed if i > cur] if step > 0 else [i for i in reversed(listed) if i < cur]
+        target = nxt[0] if nxt else (listed[0] if step > 0 else listed[-1])
+        self._jump(target)
+        n = listed.index(target) + 1
+        self.lbl_prog.configure(text=f"待處理第 {n} / {len(listed)} 筆（F3 下一筆、Shift+F3 上一筆）")
 
 
 def main():
