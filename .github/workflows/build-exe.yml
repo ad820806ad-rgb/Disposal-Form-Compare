@@ -44,6 +44,9 @@ jobs:
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "exe 90 秒內沒有關閉（可能啟動時出錯）" }
           if ($p.ExitCode -ne 0) { throw "exe 結束碼 $($p.ExitCode)" }
           Write-Host "exe 正常啟動、關閉"
+          # 試開時產生的設定檔、資料夾不要放進發佈檔
+          Remove-Item -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\介面設定.json", "發佈\報廢需求單比對\人工確認紀錄.json"
+          foreach ($d in "需求單掃描", "減損單", "清冊", "辨識暫存") { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\$d" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
