@@ -511,6 +511,8 @@
   /* ---------- 批次登錄 ---------- */
   function doParse() {
     readInputs();
+    syncMode();
+    if (isLookup(S.batch.text)) { return doParseLookup(); }
     var pr = parseBatch(S.batch.text), old = {};
     S.batch.groups.forEach(function (g) { old[gsig(g)] = g; });
     pr.groups.forEach(function (g) {
@@ -683,16 +685,30 @@
     });
     return { text: lines.join('\n'), left: left, bad: bad, unsure: unsure, n: lines.length - 1 };
   }
-  function copyResults() {
-    var r = resultText(), o = R('bout'), ok = false;
-    if (!r.n) { say('還沒有登錄結果。先按「開始批次登錄」。', true); return; }
-    /* 新增視窗的焦點鎖可能讓選取失敗，所以用 copy 事件直接放進剪貼簿 */
-    function cp(ev) { ev.clipboardData.setData('text/plain', r.text); ev.preventDefault(); }
+  /* 放進剪貼簿（新增視窗的焦點鎖可能讓選取失敗，所以用 copy 事件直接放）；失敗時顯示文字框讓使用者自己複製 */
+  function copyOut(text) {
+    var o = R('bout'), ok = false;
+    function cp(ev) { ev.clipboardData.setData('text/plain', text); ev.preventDefault(); }
     D.addEventListener('copy', cp);
     try { ok = D.execCommand('copy'); } catch (e) { ok = false; }
     D.removeEventListener('copy', cp);
-    o.value = r.text;
+    o.value = text;
     o.style.display = ok ? 'none' : '';
+    return ok;
+  }
+  function copyResults() {
+    if (isLookup(R('bin').value)) {
+      var q = lookupText();
+      if (!q.n) { say('還沒有查詢結果。先按「開始查詢」。', true); return; }
+      var ok2 = copyOut(q.text);
+      say((ok2 ? '<b>已複製查詢結果</b>' : '<b style="color:#c92a2a">無法自動複製</b>，請在下面的框按 Ctrl+A、Ctrl+C') +
+        '：共 ' + q.n + ' 筆，查到單號 ' + q.found + ' 筆' + (q.left ? '；還有 ' + q.left + ' 筆沒查（沒列入）' : '') +
+        '。<br>回到報廢需求單比對程式的「查當時單號…」視窗，貼上、按「匯入」。', !ok2);
+      return;
+    }
+    var r = resultText();
+    if (!r.n) { say('還沒有登錄結果。先按「開始批次登錄」。', true); return; }
+    var ok = copyOut(r.text);
     say((ok ? '<b>已複製登錄結果</b>' : '<b style="color:#c92a2a">無法自動複製</b>，請在下面的框按 Ctrl+A、Ctrl+C') +
       '：共 ' + r.n + ' 筆，失敗 ' + r.bad + ' 筆' + (r.unsure ? '，待確認（勾不上）' + r.unsure + ' 筆' : '') +
       (r.left ? '；還有 ' + r.left + ' 筆沒處理（沒列入）' : '') +
@@ -701,6 +717,7 @@
   function renderBatch() {
     var el = R('blist');
     if (!el) { return; }
+    if (isLookup(S.batch.text)) { renderLookup(); return; }
     var b = S.batch, icons = { '': '⬜', run: '⏳', done: '✅', partial: '⚠', skip: '⏭', check: '❓', fail: '❌' }, n = 0, d = 0;
     b.groups.forEach(function (g) { n += g.subs.length; if (/done|partial|skip|check/.test(g.status)) { d++; } });
     var html = b.groups.length ? '<b>' + (b.kind ? '【' + esc(b.kind) + '】' : '') + '共 ' + n + ' 筆、分成 ' + b.groups.length + ' 批；已處理 ' + d + ' 批</b><br>' : '';
@@ -712,6 +729,238 @@
     el.innerHTML = html;
   }
   function readInputs() { S.batch.text = R('bin').value; S.batch.dm = R('dm').value.trim(); }
+
+  /* ---------- 查當時單號（無法登錄的品項多半以前報廢過）----------
+     清單第一行 #PTOOL查減損單號（比對程式「查當時單號…」產生）。在物品異動單列表頁的「入帳/取消入帳」分頁：
+     每個編號：清除 → 請選擇選編號；每個分號：分號起訖都填這個分號 → 搜尋 → 讀結果表格（一列一張異動單：
+     管理機關｜異動單號｜案名｜異動類別｜入帳日期｜操作），留下異動類別含「減損」的單號。
+     一列是一整張單，看不出哪個分號在哪張單，所以一次只查一個分號。
+     只按清除、請選擇（選編號視窗）、搜尋、每頁筆數；不按新增、查看、入帳、製作報表、產製匯入。 */
+  var LOOK_HEADER = '#PTOOL查減損單號', LOOK_RESULT = '#PTOOL減損單號結果';
+  function isLookup(t) { return String(t || '').normalize('NFKC').indexOf(LOOK_HEADER) >= 0; }
+  function itemKey(it) { return codeKey(it.code) + '|' + subKey(it.sub); }
+  function doParseLookup() {
+    var pr = parseBatch(S.batch.text), old = {}, items = [];
+    (S.batch.look || []).forEach(function (it) { old[itemKey(it)] = it; });
+    pr.groups.forEach(function (g) {
+      g.subs.forEach(function (s) {
+        var it = { code: g.code, sub: s, status: '', docs: '', names: '', date: '', note: '' }, o = old[itemKey(it)];
+        if (o && o.status !== 'run') { it.status = o.status; it.docs = o.docs; it.names = o.names || ''; it.date = o.date; it.note = o.note; }
+        items.push(it);
+      });
+    });
+    S.batch.look = items;
+    saveBatch();
+    renderBatch();
+    if (pr.errs.length) { say('<b>清單有問題：</b><br>' + pr.errs.map(esc).join('<br>'), true); return false; }
+    if (!items.length) { say('還沒有輸入任何一筆。', true); return false; }
+    say('<b>查當時單號</b>：共 ' + items.length + ' 筆。在物品異動單列表頁切到「入帳/取消入帳」分頁，按「開始查詢」。', false);
+    return true;
+  }
+  /* 追蹤系統送出的資料請求（XHR、fetch）：按搜尋後等「有請求送出 → 這些請求都回來了」，
+     不用靠「結果表格變了」判斷（連續幾個分號常在同一張單，結果一模一樣，看不出有沒有查完） */
+  var NET = W.__pscrapNet;
+  function hookNet() {
+    if (NET) { return; }
+    NET = W.__pscrapNet = { seq: 0, open: {} };
+    function track() { var id = ++NET.seq; NET.open[id] = 1; return function () { delete NET.open[id]; }; }
+    var X = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
+    if (X && X.send) {
+      var send0 = X.send;
+      X.send = function () {
+        var fin = track();
+        this.addEventListener('loadend', fin);
+        try { return send0.apply(this, arguments); } catch (e) { fin(); throw e; }
+      };
+    }
+    if (W.fetch) {
+      var fetch0 = W.fetch;
+      W.fetch = function () {
+        var fin = track(), p;
+        try { p = fetch0.apply(this, arguments); } catch (e) { fin(); throw e; }
+        return p.then(function (r) { fin(); return r; }, function (e) { fin(); throw e; });
+      };
+    }
+  }
+  function netBusySince(s0) { return Object.keys(NET.open).some(function (id) { return +id > s0; }); }
+  /* 結果表格：標題有「異動單號」 */
+  function docTable() {
+    var T = null;
+    arr(D.querySelectorAll('table')).forEach(function (tb) {
+      if (T || !visible(tb) || P.contains(tb)) { return; }
+      var h = headers(tb), no = h.indexOf('異動單號');
+      if (no < 0) { h.forEach(function (t, i) { if (no < 0 && /單號$/.test(t)) { no = i; } }); }
+      if (no < 0) { return; }
+      var ty = -1, dt = -1, nm = h.indexOf('案名');
+      h.forEach(function (t, i) { if (ty < 0 && /類別/.test(t)) { ty = i; } if (dt < 0 && /入帳日期/.test(t)) { dt = i; } });
+      T = { tb: tb, no: no, type: ty, date: dt, name: nm };
+    });
+    return T;
+  }
+  function docSig() { var T = docTable(); return T ? arr(T.tb.querySelectorAll('tbody tr')).map(function (tr) { return tr.innerText; }).join('|') : '(無表格)'; }
+  async function docStable() {
+    var last = null, same = 0;
+    await waitFor(function () { var s = docSig(); same = s === last ? same + 1 : 0; last = s; return same >= 2; }, 4000, 100);
+  }
+  function readDocs() {
+    var T = docTable(), out = [];
+    if (!T) { return out; }
+    arr(T.tb.querySelectorAll('tbody tr')).forEach(function (tr) {
+      var td = tr.children;
+      if (td.length <= T.no) { return; }
+      var no = tx(td[T.no].innerText, 40);
+      if (!no || /查無|無資料|沒有資料/.test(no)) { return; }
+      out.push({ no: no, type: T.type >= 0 && td[T.type] ? tx(td[T.type].innerText, 20) : '',
+        date: T.date >= 0 && td[T.date] ? tx(td[T.date].innerText, 20) : '',
+        name: T.name >= 0 && td[T.name] ? tx(td[T.name].innerText, 80) : '' });
+    });
+    return out;
+  }
+  function searchRoot() {
+    var se = semInputs(D);
+    for (var a = se && se[0]; a && a !== D.body; a = a.parentElement) {
+      if (buttons(a, '搜尋').length && picker(a)) { return a; }
+    }
+    return null;
+  }
+  function accountTab() {
+    var t = arr(D.querySelectorAll('[role=tab]')).filter(function (x) { return visible(x) && !P.contains(x) && /入帳\/取消入帳/.test(norm(x.innerText)); })[0];
+    if (!t) { return 'none'; }
+    return t.getAttribute('aria-selected') === 'true' || /Mui-selected/.test(t.className || '') ? 'on' : 'off';
+  }
+  async function searchDocs(root) {
+    var s0 = NET.seq, sig = docSig();
+    buttons(root, '搜尋')[0].click();
+    if (await waitFor(function () { return NET.seq > s0; }, 1500, 30)) {
+      await waitFor(function () { return !netBusySince(s0); }, 15000, 50);
+      await sleep(100);
+    } else {
+      await waitFor(function () { return docSig() !== sig; }, 4000, 100);  /* 看不到請求：退回「表格變了」判斷 */
+    }
+    await docStable();
+    var more = morePages(D);
+    if (more) {
+      await setPageSize(D);
+      await docStable();
+      more = morePages(D);
+    }
+    return { docs: readDocs(), more: more };
+  }
+  async function runLookup() {
+    if (S.busy) { return; }
+    if (!doParse()) { return; }
+    if (addDialog()) { say('請先關掉「新增」視窗，在異動單列表頁查詢。', true); return; }
+    var tab = accountTab();
+    if (tab === 'off') { say('請先切到「<b>入帳/取消入帳</b>」分頁（以前報廢的單在那裡），再按「開始查詢」。', true); return; }
+    var root = searchRoot();
+    if (!root) { say('找不到搜尋條件（物品編號的「請選擇」、分號起訖）。請在物品異動單列表頁使用。', true); return; }
+    hookNet();
+    S.busy = true; S.stop = false;
+    var items = S.batch.look, t0 = Date.now(), lastCode = null, n = 0;
+    try {
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (it.status && it.status !== 'run') { continue; }
+        if (S.stop) { break; }
+        it.status = 'run'; it.note = ''; it.docs = ''; it.names = ''; it.date = '';
+        renderBatch();
+        say('查第 ' + (i + 1) + '／' + items.length + ' 筆：' + esc(it.code) + ' 分號 ' + esc(it.sub) + '…', false);
+        var stage = 'pick';
+        try {
+          if (lastCode === null || codeKey(lastCode) !== codeKey(it.code)) {
+            lastCode = null;
+            var clr = buttons(root, '清除')[0];
+            if (clr) {
+              clr.click();
+              await sleep(300);
+              await waitFor(function () { var se = semInputs(root); return !se || (!se[0].value && !se[1].value); }, 500, 50);
+            }
+            root = searchRoot() || root;
+            await pickCode(root, it.code);
+            lastCode = it.code;
+          }
+          stage = 'search';
+          var se = semInputs(root);
+          if (!se) { throw fatal('找不到分號起訖欄位'); }
+          setValue(se[0], pad7(it.sub));
+          setValue(se[1], pad7(it.sub));
+          await sleep(100);
+          var r = await searchDocs(root), all = r.docs;
+          var scrap = all.filter(function (d) { return !d.type || /減損/.test(d.type); });
+          var uniq = function (list) { return list.filter(function (x, k) { return x && list.indexOf(x) === k; }); };
+          if (scrap.length) {
+            it.status = 'found';
+            /* 單號和案名一張單一組，順序對齊（案名可能重複，不能各自去重） */
+            var nos = uniq(scrap.map(function (d) { return d.no; }));
+            it.docs = nos.join('、');
+            it.names = nos.map(function (no) { return scrap.filter(function (d) { return d.no === no; })[0].name; }).join('、');
+            it.date = uniq(scrap.map(function (d) { return d.date; })).join('、');
+          } else if (all.length) {
+            it.status = 'other';
+            it.note = '有 ' + all.length + ' 張單，但不是減損（類別：' + uniq(all.map(function (d) { return d.type; })).join('、') + '）';
+          } else {
+            it.status = 'none';
+            it.note = '查無異動單';
+          }
+          if (r.more) { it.note = [it.note, '超過一頁，只讀了第一頁'].filter(Boolean).join('；'); }
+        } catch (err) {
+          it.status = err.fatal || S.stop ? '' : 'fail';
+          it.note = String(err.message || err).replace('，或自己手動登錄這幾筆', '，或到系統自己查');
+          if (stage === 'pick') { closePickPopup(); await sleep(300); lastCode = null; }
+          if (err.fatal) { throw err; }
+        } finally {
+          saveBatch();
+          renderBatch();
+        }
+        n++;
+      }
+      var c = { found: 0, other: 0, none: 0, fail: 0 };
+      items.forEach(function (x) { if (c[x.status] !== undefined) { c[x.status]++; } });
+      say((S.stop ? '<b>已停止。</b>' : '<b>查詢做完了。</b>') + '這次查了 ' + n + ' 筆；✅ 查到 ' + c.found + ' 筆、⚠ 不是減損 ' + c.other +
+        ' 筆、❌ 查無 ' + c.none + ' 筆' + (c.fail ? '、查詢失敗 ' + c.fail + ' 筆' : '') + '。' +
+        '<br><span style="color:#888">共用時 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒</span>' +
+        '<br>按「<b>複製結果</b>」，回到報廢需求單比對程式的「查當時單號…」視窗貼上、匯入。', false);
+    } catch (err) {
+      say('<b style="color:#c92a2a">' + esc(err.message || err) + '</b><br>處理好之後按「開始查詢」，會從沒查完的繼續。', false);
+    } finally {
+      S.busy = false;
+    }
+  }
+  function lookupText() {
+    var lines = [LOOK_RESULT], left = 0, found = 0;
+    function clean(s) { return String(s || '').replace(/[\t\r\n]+/g, ' '); }
+    (S.batch.look || []).forEach(function (it) {
+      if (!/^(found|other|none|fail)$/.test(it.status || '')) { left++; return; }
+      if (it.status === 'found') { found++; }
+      /* 案名放最後一欄：舊版程式讀前五欄也不會錯 */
+      lines.push([it.code, it.sub, clean(it.docs), clean(it.date), clean(it.note), clean(it.names)].join('\t'));
+    });
+    return { text: lines.join('\n'), n: lines.length - 1, found: found, left: left };
+  }
+  function renderLookup() {
+    var el = R('blist'), items = S.batch.look || [];
+    var icons = { '': '⬜', run: '⏳', found: '✅', other: '⚠', none: '❌', fail: '❌' }, d = 0;
+    items.forEach(function (it) { if (/found|other|none|fail/.test(it.status)) { d++; } });
+    var html = items.length ? '<b>查當時單號：共 ' + items.length + ' 筆；已查 ' + d + ' 筆</b><br>' : '';
+    items.forEach(function (it) {
+      html += (icons[it.status || ''] || '⬜') + ' ' + esc(it.code) + ' 分號 ' + esc(it.sub) +
+        (it.docs ? ' → <b>' + esc(it.docs) + '</b>' + (it.names ? ' ' + esc(it.names) : '') + (it.date ? '（' + esc(it.date) + '）' : '') : '') +
+        (it.note ? ' <span style="color:#b36b00">' + esc(it.note) + '</span>' : '') + '<br>';
+    });
+    if (items.length) { html += '<span style="color:#888">⬜ 待查 ⏳ 查詢中 ✅ 查到減損單 ⚠ 有單但不是減損 ❌ 查無／失敗</span>'; }
+    el.innerHTML = html;
+  }
+  /* 依清單切換畫面：查當時單號／批次登錄 */
+  function syncMode() {
+    var lk = isLookup(R('bin').value);
+    R('title').textContent = lk ? '報廢（減損）｜查當時單號' : '報廢（減損）｜批次登錄';
+    R('dmrow').style.display = lk ? 'none' : '';
+    R('brun').textContent = lk ? '開始查詢' : '開始批次登錄';
+    R('hint').textContent = lk ? '在物品異動單列表頁，切到「入帳/取消入帳」分頁，按「開始查詢」（不用打開新增視窗）。' :
+      '先在這裡貼好清單、填好處理方式，再按明細的「新增」——新增視窗打開後，這裡可能無法打字（可用「從剪貼簿貼上」）。';
+    R('foot').textContent = lk ? '只會選編號、填分號、按搜尋讀結果；不會按入帳、查看、新增或任何其他按鈕。' :
+      '會按「設定異動資料」、選處理方式、按確定；下一步、完成由你自己按。';
+  }
 
   /* ---------- 面板 ---------- */
   var old = D.getElementById(PID);
@@ -726,17 +975,17 @@
     '<b style="color:#a61e4d" data-r="title">報廢（減損）｜批次登錄</b>' +
     '<span><button data-a="min" title="縮小">－</button> <button data-a="close" title="關閉（清單會保留）">×</button></span></div>' +
     '<div data-r="body">' +
-    '<div style="font-size:12px;color:#b36b00">先在這裡貼好清單、填好處理方式，再按明細的「新增」——新增視窗打開後，這裡可能無法打字（可用「從剪貼簿貼上」）。</div>' +
-    '<div style="margin:4px 0;font-size:12px">處理方式（整批相同）<input data-r="dm" style="width:120px" placeholder="例如：銷毀"></div>' +
-    '<textarea data-r="bin" placeholder="貼上報廢需求單比對程式「複製登錄清單」的內容；&#10;或自己打，一行一筆：編號 分號&#10;3140101-03 180-185&#10;3140101-03 190,192" ' +
+    '<div data-r="hint" style="font-size:12px;color:#b36b00"></div>' +
+    '<div data-r="dmrow" style="margin:4px 0;font-size:12px">處理方式（整批相同）<input data-r="dm" style="width:120px" placeholder="例如：銷毀"></div>' +
+    '<textarea data-r="bin" placeholder="貼上報廢需求單比對程式「複製登錄清單」的內容；&#10;或自己打，一行一筆：編號 分號&#10;3140101-03 180-185&#10;3140101-03 190,192&#10;（貼上「查當時單號…」的清單會切成查單號）" ' +
     'style="width:100%;height:96px;box-sizing:border-box;font-size:12px"></textarea>' +
     '<div style="margin:4px 0"><button data-a="bpaste">從剪貼簿貼上</button> <button data-a="bparse">檢查清單</button> ' +
-    '<button data-a="brun" style="font-weight:bold">開始批次登錄</button> <button data-a="bstop">停止</button></div>' +
+    '<button data-a="brun" data-r="brun" style="font-weight:bold">開始批次登錄</button> <button data-a="bstop">停止</button></div>' +
     '<div style="margin:4px 0"><button data-a="bcopy" style="font-weight:bold">複製結果</button> <button data-a="bclear">清空</button></div>' +
     '<textarea data-r="bout" readonly style="display:none;width:100%;height:60px;box-sizing:border-box;font-size:11px"></textarea>' +
     '<div data-r="msg" style="margin:4px 0"></div>' +
     '<div data-r="blist" style="font-size:12px"></div>' +
-    '<div style="color:#888;font-size:12px;margin-top:6px">會按「設定異動資料」、選處理方式、按確定；下一步、完成由你自己按。</div>' +
+    '<div data-r="foot" style="color:#888;font-size:12px;margin-top:6px"></div>' +
     '</div>';
   (D.body.tagName === 'FRAMESET' ? D.documentElement : D.body).appendChild(P);
   function R(name) { return P.querySelector('[data-r="' + name + '"]'); }
@@ -749,12 +998,12 @@
     if (a === 'close') { P.style.display = 'none'; }
     else if (a === 'min') { var b = R('body'); b.style.display = b.style.display === 'none' ? '' : 'none'; }
     else if (a === 'bparse') { doParse(); }
-    else if (a === 'brun') { runBatch(); }
-    else if (a === 'bstop') { if (S.busy) { S.stop = true; say('停止中…（這一批做完就停）', false); } }
+    else if (a === 'brun') { if (isLookup(R('bin').value)) { runLookup(); } else { runBatch(); } }
+    else if (a === 'bstop') { if (S.busy) { S.stop = true; say('停止中…（這一筆／批做完就停）', false); } }
     else if (a === 'bcopy') { copyResults(); }
     else if (a === 'bclear') {
       if (S.busy) { say('還在登錄中，先按「停止」。', true); return; }
-      R('bin').value = ''; readInputs(); S.batch.groups = []; S.batch.kind = ''; saveBatch(); renderBatch(); say('已清空。', false);
+      R('bin').value = ''; readInputs(); syncMode(); S.batch.groups = []; S.batch.look = []; S.batch.kind = ''; saveBatch(); renderBatch(); say('已清空。', false);
     }
     else if (a === 'bpaste') {
       if (navigator.clipboard && navigator.clipboard.readText) {
@@ -764,11 +1013,15 @@
   }, true);
   /* 輸入隨時存起來（換頁、重新點書籤都還在） */
   P.addEventListener('input', function (e) {
-    if (/^(bin|dm)$/.test(e.target.getAttribute('data-r') || '')) { readInputs(); saveBatch(); }
+    if (/^(bin|dm)$/.test(e.target.getAttribute('data-r') || '')) { readInputs(); syncMode(); saveBatch(); }
   });
   R('bin').value = S.batch.text || '';
   R('dm').value = S.batch.dm || '';
+  syncMode();
   renderBatch();
-  say(S.batch.groups.length ? '沿用上次的清單；打開「新增」視窗後按「開始批次登錄」。' :
-    '在比對程式按「複製登錄清單」，再按「從剪貼簿貼上」（或在框裡 Ctrl+V）。', false);
+  if (isLookup(S.batch.text)) { say('沿用上次的查單號清單；在「入帳/取消入帳」分頁按「開始查詢」。', false); }
+  else {
+    say(S.batch.groups.length ? '沿用上次的清單；打開「新增」視窗後按「開始批次登錄」。' :
+      '在比對程式按「複製登錄清單」（或「查當時單號…」），再按「從剪貼簿貼上」（或在框裡 Ctrl+V）。', false);
+  }
 })();

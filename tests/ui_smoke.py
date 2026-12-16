@@ -55,6 +55,12 @@ ui.os.startfile = lambda p: None
 FIELDS = ["編號", "分號", "名稱", "廠牌", "型式", "單價", "購置日期", "入帳日期"]
 
 
+def all_widgets(w):
+    yield w
+    for c in w.winfo_children():
+        yield from all_widgets(c)
+
+
 def make_form(i, vals):
     W, H = 900, 1500
     im = Image.new("RGB", (W, H), "white")
@@ -188,14 +194,15 @@ class Smoke:
         a._busy(True)
         a._handle(("page_start", 0, forms[0].file, 1, forms[0].preview))
         self.settle(300)
-        self.check(a.spin_prog.job is not None and a.spin_prog.winfo_ismapped(), "進度列的圓環在轉")
+        self.check(not any(isinstance(w, ui.Spinner) and w is not a.spin_page and w.winfo_ismapped()
+                           for w in all_widgets(a)), "只有一個圓環（右上角進度列沒有）")
         self.check(a.spin_page.job is not None and a.spin_page.winfo_ismapped(), "預覽標題旁的圓環在轉（這頁辨識中）")
         self.shot("spinner")
         for tv in (a.tree,):
             tv.delete(*tv.get_children())
         a._row_order, a.raw_pages, a.shown = [], {}, None
         a._busy(False)
-        self.check(a.spin_prog.job is None and not a.spin_prog.winfo_ismapped(), "完成後圓環收起來")
+        self.check(a.spin_page.job is None and not a.spin_page.winfo_ismapped(), "完成後圓環收起來")
 
         print("第一輪結果")
         self.feed(forms, register)
@@ -223,6 +230,9 @@ class Smoke:
         self.check(0 < y < a.canvas.winfo_height(), f"「單價」欄位在預覽畫面裡（y={y}，高 {a.canvas.winfo_height()}）")
 
         print("審核模式＋快捷鍵 W／S／A／D")
+        diffs = [i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK)]
+        a.tree.selection_set([str(i) for i in diffs])  # 清單多選了好幾頁，進審核後只能改畫面上這一頁
+        a.update()
         a.enter_review()
         self.settle(600)
         self.check(a._in_review and a.review_panel.winfo_ismapped(), "進入審核模式")
@@ -232,6 +242,7 @@ class Smoke:
         self.key("a")
         self.check(a._pending() == p0 - 1, f"A＝已修改，待處理 {p0} → {a._pending()}")
         self.check(a.shown != first, "處理完自動跳下一筆")
+        self.check(sum(1 for i in diffs if a._row_status(i) == ui.FIXED) == 1, "清單多選時，審核的 A 只改這一頁")
         self.key("w")
         self.check(a.shown == first, f"W＝回到上一筆（剛處理過的），第 {a.shown} 筆")
         self.check(a._row_status(first) == ui.FIXED, "上一筆現在是「已修改」")

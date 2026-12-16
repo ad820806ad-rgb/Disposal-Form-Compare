@@ -37,6 +37,22 @@ jobs:
         run: python -c "import 報廢比對, 比對介面; print('import ok')"
       - name: 介面自動測試（假資料：審核、快捷鍵、拖移、視窗大小，並截圖）
         run: python tests/ui_smoke.py smoke_shots
+      - name: 安裝繁體中文 OCR（原 repo 的測試要辨識假需求單）
+        shell: pwsh
+        run: |
+          $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~zh-TW~0.0.1.0"
+          Write-Host "OCR zh-TW：$($cap.State)"
+          if ($cap.State -ne "Installed") { Add-WindowsCapability -Online -Name "Language.OCR~~~zh-TW~0.0.1.0" | Out-Null }
+          python -c "from winrt.windows.media.ocr import OcrEngine; from winrt.windows.globalization import Language; e = OcrEngine.try_create_from_language(Language('zh-Hant-TW')); print('OCR ok' if e else 'OCR 無法建立'); raise SystemExit(0 if e else 1)"
+      - name: 原 repo 的自動測試（測試/跑全部測試.py，全部用假資料）
+        run: python 測試/跑全部測試.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 原repo測試輸出
+          path: 測試/輸出
+          retention-days: 7
+          if-no-files-found: ignore
       - name: 打包的 exe 能開啟（開 8 秒後自動關閉）
         shell: pwsh
         run: |
