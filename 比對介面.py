@@ -780,19 +780,38 @@ class App(tk.Tk):
         self.lbl_rv_count = tk.Label(top, text="", bg=SURFACE, fg=TEXT2)
         self.lbl_rv_count.pack(side="right")
         self.rv_bar = ttk.Progressbar(rp, mode="determinate")
-        self.rv_bar.pack(fill="x", pady=(8, 18))
-        self.lbl_rv_key = tk.Label(rp, text="", bg=SURFACE, font=("Consolas", 18, "bold"), anchor="w")
-        self.lbl_rv_key.pack(anchor="w")
-        self.lbl_rv_badge = tk.Label(rp, text="", bg=SURFACE, font=(UI_FONT, 9, "bold"), padx=8, pady=1)
-        self.lbl_rv_badge.pack(anchor="w", pady=(4, 0))
+        self.rv_bar.pack(fill="x", pady=(8, 14))
+        krow = tk.Frame(rp, bg=SURFACE)  # 編號和結果同一列
+        krow.pack(fill="x")
+        self.lbl_rv_key = tk.Label(krow, text="", bg=SURFACE, font=("Consolas", 18, "bold"), anchor="w")
+        self.lbl_rv_key.pack(side="left")
+        self.lbl_rv_badge = tk.Label(krow, text="", bg=SURFACE, font=(UI_FONT, 9, "bold"), padx=8, pady=1)
+        self.lbl_rv_badge.pack(side="left", padx=(10, 0))
         self.lbl_rv_where = tk.Label(rp, text="", bg=SURFACE, fg=TEXT2, anchor="w", justify="left", wraplength=340)
-        self.lbl_rv_where.pack(anchor="w", pady=(6, 12), fill="x")
-        self.rv_issues = tk.Frame(rp, bg=SURFACE)
-        self.rv_issues.pack(fill="x")
-        tk.Frame(rp, bg=SURFACE).pack(fill="both", expand=True)
+        self.lbl_rv_where.pack(anchor="w", pady=(4, 10), fill="x")
+        # 下方的動作按鈕固定在面板底部（先排，空間不夠時不會被上面的欄位擠掉）
+        bottom = tk.Frame(rp, bg=SURFACE)
+        bottom.pack(side="bottom", fill="x")
+        # 有問題的欄位：放在可以捲動的區域，欄位多的時候用滾輪看
+        box = tk.Frame(rp, bg=SURFACE)
+        box.pack(fill="both", expand=True)
+        self.rv_scroll = tk.Canvas(box, bg=SURFACE, highlightthickness=0, bd=0)
+        self.rv_vsb = ttk.Scrollbar(box, orient="vertical", command=self.rv_scroll.yview)
+        self.rv_scroll.configure(yscrollcommand=self.rv_vsb.set)
+        self.rv_scroll.pack(side="left", fill="both", expand=True)
+        self.rv_issues = tk.Frame(self.rv_scroll, bg=SURFACE)
+        self._rv_win = self.rv_scroll.create_window(0, 0, anchor="nw", window=self.rv_issues)
+        self.rv_issues.bind("<Configure>", lambda e: self._rv_scroll_update())
+        self.rv_scroll.bind("<Configure>", lambda e: (self.rv_scroll.itemconfigure(self._rv_win, width=e.width),
+                                                      self._rv_scroll_update()))
+        for w in (self.rv_scroll, self.rv_issues):
+            w.bind("<MouseWheel>", self._rv_wheel)
+            w.bind("<Button-4>", lambda e: self.rv_scroll.yview_scroll(-2, "units"))
+            w.bind("<Button-5>", lambda e: self.rv_scroll.yview_scroll(2, "units"))
+        rp = bottom  # 以下（說明、按鈕）都放在底部固定區
         self.lbl_rv_hint = tk.Label(rp, text="處理完會自動跳到下一筆", bg=SURFACE, fg=TEXT2, anchor="w", justify="left",
                                     wraplength=340)
-        self.lbl_rv_hint.pack(anchor="w", pady=(10, 0))
+        self.lbl_rv_hint.pack(anchor="w", fill="x", pady=(10, 0))
         self.rv_btns = {}
         for key, text, style, cmd in (
                 ("fixed", "紙本已改好　（Enter）", "BigAccent.TButton", self.rv_fixed),
@@ -802,14 +821,15 @@ class App(tk.Tk):
             b = ttk.Button(rp, text=text, style=style, command=cmd, takefocus=0)
             b.pack(fill="x", pady=(6, 0))
             self.rv_btns[key] = b
-        nav = tk.Frame(rp, bg=SURFACE)
+        nav = tk.Frame(rp, bg=SURFACE)  # 上一筆、下一筆各佔一半，不會被擠出面板
         nav.pack(fill="x", pady=(12, 0))
+        nav.columnconfigure((0, 1), weight=1, uniform="nav")
         self.rv_btns["prev"] = ttk.Button(nav, text="◀ 上一筆", takefocus=0, command=lambda: self.goto_problem(-1))
-        self.rv_btns["prev"].pack(side="left")
-        self.rv_btns["skip"] = ttk.Button(nav, text="略過 ▶（Tab）", takefocus=0, command=lambda: self.goto_pending(1))
-        self.rv_btns["skip"].pack(side="left", padx=6)
-        ttk.Button(nav, text="全部頁面（Esc）", style="Link.TButton", takefocus=0,
-                   command=self.exit_review).pack(side="right")
+        self.rv_btns["prev"].grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.rv_btns["skip"] = ttk.Button(nav, text="下一筆 ▶（Tab）", takefocus=0, command=lambda: self.goto_pending(1))
+        self.rv_btns["skip"].grid(row=0, column=1, sticky="ew", padx=(3, 0))
+        ttk.Button(rp, text="回到全部頁面（Esc）", style="Link.TButton", takefocus=0,
+                   command=self.exit_review).pack(fill="x", pady=(6, 0))
         for key in ("fixed", "ok", "correct", "notreg"):
             Tooltip(self.rv_btns[key], {
                 "fixed": "需求單確實填錯，紙本已經改正（＝已修改）",
@@ -821,6 +841,21 @@ class App(tk.Tk):
         for seq, fn in (("<Return>", self.rv_fixed), ("<KP_Enter>", self.rv_fixed), ("<space>", self.rv_ok),
                         ("<Tab>", lambda: self.goto_pending(1)), ("<Escape>", self.exit_review)):
             self.bind(seq, lambda e, fn=fn: self._rv_key(e, fn))
+
+    def _rv_scroll_update(self):
+        """有問題的欄位區：內容比區域高才顯示捲軸。"""
+        c = self.rv_scroll
+        c.configure(scrollregion=c.bbox("all") or (0, 0, 0, 0))
+        need = self.rv_issues.winfo_reqheight() > c.winfo_height() + 1
+        if need and not self.rv_vsb.winfo_manager():
+            self.rv_vsb.pack(side="right", fill="y", before=c)
+        elif not need and self.rv_vsb.winfo_manager():
+            self.rv_vsb.pack_forget()
+            c.yview_moveto(0)
+
+    def _rv_wheel(self, e):
+        if self.rv_vsb.winfo_manager():
+            self.rv_scroll.yview_scroll(-e.delta // 120 * 2 or (-1 if e.delta > 0 else 1), "units")
 
     # ---------- 審核模式（一次一頁）
     def _can_review(self):
@@ -945,12 +980,16 @@ class App(tk.Tk):
         self.lbl_rv_key.configure(text=f.key if f.ok and f.key else "（沒讀到編號）", font=("Consolas", 18, "bold"))
         self.lbl_rv_badge.configure(text=res, bg=BG[res], fg=FG[res])
         name = f.values.get("名稱", "") if f.ok else ""
-        where = f"{f.file}　第 {f.page} 頁" + (f"\n{name}" if name else "")
+        where = f"{f.file}　第 {f.page} 頁" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
         if item:
             where += f"\n↔ 減損單第 {item.page} 頁"
         self.lbl_rv_where.configure(text=where)
         probs = [d for d in det if d[5] in (DIFF, CHECK)]
-        for d in probs[:4]:
+        if cur != getattr(self, "_rv_last", None):  # 換頁：捲回最上面
+            self._rv_last = cur
+            self.rv_scroll.yview_moveto(0)
+        wrap = max(200, self.rv_scroll.winfo_width() - 40)
+        for d in probs:
             fname, fv, lv, r, why = d[2:7]
             rv = d[7] if len(d) > 7 else None
             box = tk.Frame(self.rv_issues, bg=BG[r], padx=12, pady=8)
@@ -962,12 +1001,16 @@ class App(tk.Tk):
             vals.append(f"清冊　　{'—' if rv is None else rv}")
             tk.Label(box, text="\n".join(vals), bg=BG[r], font=("Consolas", 10), anchor="w", justify="left").pack(anchor="w")
             if why:
-                tk.Label(box, text=why, bg=BG[r], fg=TEXT2, anchor="w", justify="left", wraplength=340).pack(anchor="w")
-        if len(probs) > 4:
-            tk.Label(self.rv_issues, text=f"還有 {len(probs) - 4} 個欄位，請看下方欄位表", bg=SURFACE, fg=TEXT2).pack(anchor="w")
+                tk.Label(box, text=why, bg=BG[r], fg=TEXT2, anchor="w", justify="left", wraplength=wrap).pack(anchor="w")
         if not probs and note:
             tk.Label(self.rv_issues, text=note, bg=BG[res], fg=FG[res], padx=12, pady=8, anchor="w", justify="left",
-                     wraplength=340).pack(fill="x")
+                     wraplength=wrap).pack(fill="x")
+        for w in self.rv_issues.winfo_children():  # 滑鼠在欄位上也能用滾輪捲
+            for x in (w, *w.winfo_children()):
+                x.bind("<MouseWheel>", self._rv_wheel)
+                x.bind("<Button-4>", lambda e: self.rv_scroll.yview_scroll(-2, "units"))
+                x.bind("<Button-5>", lambda e: self.rv_scroll.yview_scroll(2, "units"))
+        self.after_idle(self._rv_scroll_update)
         pending_now = res in (DIFF, CHECK)
         idle = self.final is not None and not self._running()
         k = self._key
@@ -985,7 +1028,7 @@ class App(tk.Tk):
         self.rv_btns["correct"].configure(text="更正編號／分號…" + self._keys_hint(k("correct")),
                                           state="normal" if idle and f.ok and res != EXCLUDED else "disabled")
         self.rv_btns["prev"].configure(text="◀ 上一筆" + self._keys_hint(k("prev")), state="normal")
-        self.rv_btns["skip"].configure(text="下一筆 ▶" + self._keys_hint("Tab", k("next")),
+        self.rv_btns["skip"].configure(text="下一筆 ▶" + self._keys_hint(k("next") or "Tab"),
                                        state="normal" if len(pend) > 1 or not pending_now else "disabled")
         self.lbl_rv_hint.configure(text="處理完會自動跳到下一筆" if pending_now else
                                    f"這頁已處理（{res}）。要改的話按下面的取消，或按 {k('next') or 'Tab'} 到下一筆")
@@ -2284,6 +2327,9 @@ class App(tk.Tk):
             show(p["kicker"], not short, anchor="w", before=p["title"])
             show(p["desc"], not short, anchor="w", pady=(2, 0), after=p["title"])
             p["frame"].configure(pady=8 if short else 14)
+        st = ttk.Style(self)  # 矮的時候大按鈕變矮一點，審核面板的欄位區才有空間
+        st.configure("Big.TButton", padding=(16, 6 if short else 10))
+        st.configure("BigAccent.TButton", padding=(16, 6 if short else 10))
         show(self.lbl_round, narrow == "m", side="left", padx=(0, 8), before=self.chips[OK])
         self._compact = narrow != "m"
         show(self.legend, narrow == "m", side="right", padx=(0, 10), after=self.lbl_zoom)

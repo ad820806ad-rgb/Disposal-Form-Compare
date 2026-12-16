@@ -100,6 +100,8 @@ def make_data():
             status = "減損"
         if i == 18:
             rv["廠牌"] = "EPSON"
+        if i == 12:  # 很多欄位都不一樣：測試審核面板捲動
+            rv.update({"名稱": "筆記型電腦", "廠牌": "ACER", "型式": "TMP214", "單價": "31000", "購置日期": "109/01/02"})
         forms.append(make_form(i, vals))
         items.append(core.RegisterItem("財產", "財產清冊_1210.xlsx", i + 2, status, rv))
     return forms, core.Register(items)
@@ -197,7 +199,7 @@ class Smoke:
 
         print("第一輪結果")
         self.feed(forms, register)
-        self.check(a._pending() == 5, f"待處理 5 頁（實際 {a._pending()}）")
+        self.check(a._pending() == 6, f"待處理 6 頁（實際 {a._pending()}）")
         self.check(a.btn_review1.winfo_ismapped(), "步驟面板有「開始審核」")
         self.shot("list_1440")
 
@@ -306,6 +308,23 @@ class Smoke:
         self.settle(300)
         self.key("f")
         self.check(a._row_status(tgt) == ui.FIXED, f"改成 F 之後按 F＝已修改（第 {tgt + 1} 頁：{a._row_status(tgt)}）")
+
+        print("小視窗的審核面板：按鈕固定在底部、欄位多時可以捲動")
+        self.resize(1024, 640)
+        a.enter_review()
+        self.settle(400)
+        a._jump(12)
+        self.settle(600)
+        rp = a.review_panel
+        bottom = rp.winfo_rooty() + rp.winfo_height()
+        right = rp.winfo_rootx() + rp.winfo_width()
+        inside = all(b.winfo_ismapped() and b.winfo_rooty() + b.winfo_height() <= bottom and
+                     b.winfo_rootx() + b.winfo_width() <= right for b in a.rv_btns.values())
+        self.check(inside, "審核按鈕都完整顯示在面板裡")
+        self.check(a.rv_vsb.winfo_ismapped(), "欄位多的時候出現捲軸")
+        self.shot("review_small_many_fields")
+        a.exit_review()
+        self.resize(1440, 900)
 
         print("審核全部做完")
         a.enter_review()
