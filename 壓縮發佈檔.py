@@ -1,5 +1,6 @@
 """把 發佈\\報廢需求單比對 壓縮成 zip（打包exe.bat 會呼叫）。
 剛打包完的檔案常被防毒軟體掃描而暫時鎖住，所以遇到「檔案被佔用」會等一下重試。"""
+import re
 import sys
 import time
 import zipfile
@@ -7,7 +8,9 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 src = here / "發佈" / "報廢需求單比對"
-out = here / "發佈" / "報廢需求單比對.zip"
+# 檔名加上版本後綴（版本寫在 比對介面.py 的 VERSION）
+_ver = re.search(r'^VERSION = "([^"]+)"', (here / "比對介面.py").read_text(encoding="utf-8"), re.M)
+out = here / "發佈" / (f"報廢需求單比對_v{_ver.group(1)}.zip" if _ver else "報廢需求單比對.zip")
 
 
 def read_with_retry(p: Path, tries=20):

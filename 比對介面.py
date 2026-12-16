@@ -27,6 +27,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 import 報廢比對 as core
 
+VERSION = "0.1"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
 SKIPPED = core.SKIPPED
@@ -283,7 +285,7 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("報廢需求單比對")
+        self.title(f"報廢需求單比對 v{VERSION}")
         # 圖示：打包成 exe 時在解壓目錄（_MEIPASS），開發時在程式旁
         icon = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "icon.ico"
         if icon.exists():

@@ -35,8 +35,11 @@ jobs:
           exit /b 0
       - name: 確認程式能載入（匯入核心模組）
         run: python -c "import 報廢比對, 比對介面; print('import ok')"
+      - name: 讀版本（比對介面.py 的 VERSION）
+        shell: bash
+        run: echo "VERSION=$(python -c 'import re,io;print(re.search(r"^VERSION = \"([^\"]+)\"", io.open("比對介面.py",encoding="utf-8").read(), re.M).group(1))')" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: 報廢需求單比對-${{ github.sha }}
+          name: 報廢需求單比對_v${{ env.VERSION }}
           path: 發佈/報廢需求單比對
           retention-days: 14

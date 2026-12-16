@@ -29,5 +29,5 @@ echo 壓縮成 zip ...
 rmdir /s /q build
 echo.
 echo 完成：發佈\報廢需求單比對\報廢需求單比對.exe
-echo 分享給別人：發佈\報廢需求單比對.zip
+echo 分享給別人：發佈資料夾裡的 報廢需求單比對_v版本.zip
 pause
