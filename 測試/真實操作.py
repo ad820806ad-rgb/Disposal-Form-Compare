@@ -21,6 +21,11 @@ if WIN:
     from ctypes import wintypes
 
     _u32 = ctypes.windll.user32
+    _u32.FindWindowW.restype = wintypes.HWND
+    _u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _u32.SendMessageW.restype = ctypes.c_ssize_t
+    _u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    _u32.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.POINTER(wintypes.RECT)]
     _ULONG_PTR = ctypes.c_size_t
 
     class _MOUSE(ctypes.Structure):
@@ -262,18 +267,60 @@ def _patch_menus():
 
     def tk_popup(self, x, y, entry=""):
         label = _pick.pop("label", None)
-        if label is not None:  # 選單內容已經排好：先算好要按幾次 ↓，再從另一個執行緒按（Windows 選單開著時主執行緒會停住）
+        if label is not None:  # 選單內容已經排好：先找到項目，再從另一個執行緒點（Windows 選單開著時主執行緒會停住）
             try:
-                n = menu_steps(self, menu_index(self, label))
-                keys = ["down"] * n + ["return"]
+                idx = menu_index(self, label)
+                n = menu_steps(self, idx)
             except AssertionError as e:
                 _pick["error"] = str(e)
-                keys = ["escape"]
-            later(0.6, lambda: [(_press_raw(k), time.sleep(0.1)) for k in keys])
+                idx, n = None, 0
+            state = {"open": True}
+            later(0.6, lambda: _choose(idx, n, state))
+            later(4.0, lambda: _dismiss(state))  # 保險：選不到時把選單關掉，測試記失敗，不要卡住
+            try:
+                return orig(self, x, y, entry)
+            finally:
+                state["open"] = False
         return orig(self, x, y, entry)
 
     tk.Menu.tk_popup = tk_popup
     tk.Menu._real_input_patched = True
+
+
+def _choose(idx, n, state):
+    """點選單項目。Windows：找到開著的原生選單（#32768），用 GetMenuItemRect 取得項目位置，真的用滑鼠點。
+    Linux（Tk 自己畫的選單）：按 ↓ n 次再按 Enter。"""
+    if idx is None:
+        _press_raw("escape")
+        return
+    if WIN:
+        hwnd = _u32.FindWindowW("#32768", None)
+        if hwnd:
+            hmenu = _u32.SendMessageW(hwnd, 0x01E1, 0, 0)  # MN_GETHMENU
+            rc = wintypes.RECT()
+            if hmenu and _u32.GetMenuItemRect(None, hmenu, idx, ctypes.byref(rc)):
+                _move((rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2)
+                time.sleep(0.15)
+                _down(1)
+                time.sleep(0.05)
+                _up(1)
+                return
+    for _ in range(n):
+        _press_raw("down")
+        time.sleep(0.08)
+    time.sleep(0.1)
+    _press_raw("return")
+
+
+def _dismiss(state):
+    if state.get("open"):
+        _pick["error"] = "選單沒有選到項目（已自動關閉）"
+        _press_raw("escape")
+        time.sleep(0.3)
+        if state.get("open"):
+            _move(2, 2)
+            _down(1)
+            _up(1)
 
 
 def right_click_pick(app, w, x, y, label_part, ms=600):
@@ -284,6 +331,8 @@ def right_click_pick(app, w, x, y, label_part, ms=600):
     _pick["label"] = label_part
     click(app, w, x, y, button=3, ms=100)
     pump(app, ms)
+    if WIN:
+        pump(app, 400)
     if "label" in _pick:  # 按右鍵後沒有出現選單
         _pick.clear()
         return "按右鍵後沒有出現選單"

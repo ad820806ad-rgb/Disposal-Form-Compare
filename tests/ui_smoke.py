@@ -4,6 +4,7 @@
 用法：python tests/ui_smoke.py [截圖資料夾]
 失敗時結束碼不是 0。
 """
+import faulthandler
 import json
 import subprocess
 import sys
@@ -21,6 +22,7 @@ for _s in (sys.stdout, sys.stderr):  # Windows 主控台預設不是 UTF-8：中
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 WIN = sys.platform == "win32"
+faulthandler.dump_traceback_later(240, exit=True)  # 卡住時印出卡在哪裡再結束（不要一直等）
 if not WIN:  # Linux 沒有 Windows 文字辨識：用假模組（這個測試不辨識）
     for name in ("winrt", "winrt.windows", "winrt.windows.globalization", "winrt.windows.graphics",
                  "winrt.windows.graphics.imaging", "winrt.windows.media", "winrt.windows.media.ocr",

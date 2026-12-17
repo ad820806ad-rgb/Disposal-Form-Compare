@@ -1828,9 +1828,11 @@ class App(tk.Tk):
         return [d for d in self.results[self.shown][1] if d[2] in names]
 
     def mark_fields(self, on=True):
-        for d in self._selected_fields():
-            if d[5] != OK:
-                self.ov.set_field(d, on)
+        sel = [d for d in self._selected_fields() if d[5] != OK]
+        for d in sel:
+            self.ov.set_field(d, on)
+        if on:
+            self._learn_typos(sel)
         self._after_mark()
 
     def mark_page(self, on=True):
@@ -1839,6 +1841,16 @@ class App(tk.Tk):
             for i in idxs:
                 self.ov.set_page(self.results[i][0], on)
         self._after_mark(idxs)
+
+    def _learn_typos(self, details):
+        """單一欄位標成無異常的文字欄位（名稱、廠牌、型式）：記進錯字對照表，下次自動更正。
+        整頁標記不記（整頁可能是因為別的原因放行，不一定是辨識錯字）。"""
+        try:
+            n = core.learn_typos(details)
+        except OSError:
+            return
+        if n:
+            self.lbl_prog.configure(text=f"已記下 {n} 個辨識錯字（{core.TYPO_FILE}），下次自動更正")
 
     def unmark(self):
         """取消：有選欄位就取消那些欄位（目前顯示的頁），同時取消選取的頁的整頁標記。"""

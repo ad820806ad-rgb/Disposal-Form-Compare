@@ -386,17 +386,72 @@ def deskew(gray: np.ndarray) -> np.ndarray:
     return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_LINEAR, borderValue=255)
 
 
-def ocr_cell(crop: np.ndarray, stretch: float = 1.0) -> str:
-    """單獨辨識一個儲存格：去框線、加白邊。
+def ocr_cell(crop: np.ndarray, stretch: float = 1.0, prep: bool = True) -> str:
+    """單獨辨識一個儲存格。prep：先做前處理（prep_cell：去格線、底色，轉黑白、放大）。
     stretch>1 會把字橫向拉寬：中文 OCR 常把緊靠的「01」誤認成「叭」，拉開字距可避免。"""
-    h, w = crop.shape
-    m = max(4, int(min(h, w) * 0.06))
-    c = crop[m:h - m, m:w - m]
-    if c.size == 0 or c.min() > 160:  # 空白格
-        return ""
+    if prep:
+        c = prep_cell(crop)
+        if c is None:
+            return ""
+    else:
+        h, w = crop.shape
+        m = max(4, int(min(h, w) * 0.06))
+        c = crop[m:h - m, m:w - m]
+        if c.size == 0 or c.min() > 160:  # 空白格
+            return ""
     c = cv2.resize(c, None, fx=stretch, fy=1.0, interpolation=cv2.INTER_CUBIC)
     c = cv2.copyMakeBorder(c, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
     return join_words(ocr_words(c))
+
+
+PREP_TEXT_HEIGHT = 56  # 前處理後字的高度（像素）：太小的字放大到這個高度，OCR 比較準
+
+
+def prep_cell(crop: np.ndarray):
+    """辨識前處理：只留欄位裡的字。
+    1. 去掉邊緣（格線常常壓到格子裡）
+    2. 自適應二值化：底色（灰底、黃底、陰影）變白，字變黑
+    3. 去掉橫、直的長線（格線、底線）和小雜點
+    4. 裁到字的範圍，字太小就放大到約 PREP_TEXT_HEIGHT 像素高
+    回傳白底黑字的灰階圖；空白格回傳 None。"""
+    if crop is None or crop.size == 0:
+        return None
+    h, w = crop.shape
+    m = max(3, int(min(h, w) * 0.04))
+    c = crop[m:h - m, m:w - m]
+    if c.size == 0 or c.min() > 160:
+        return None
+    ch, cw = c.shape
+    block = max(15, (min(ch, cw) // 2) | 1)
+    ink = cv2.adaptiveThreshold(c, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block, 12)
+    ink &= (c < 200).astype(np.uint8) * 255  # 很淺的底色、陰影不算字
+    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(25, int(cw * 0.45)), 1)))
+    lines |= cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(25, int(ch * 0.8)))))
+    ink &= ~cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    keep = np.zeros_like(ink)
+    min_area = max(4, int(ch * ch * 0.002))
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] >= min_area:
+            keep[lab == i] = 255
+    ys, xs = np.nonzero(keep)
+    if len(ys) == 0:
+        return None
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    pad = 6
+    y0, x0 = max(0, y0 - pad), max(0, x0 - pad)
+    y1, x1 = min(ch, y1 + pad), min(cw, x1 + pad)
+    # 字的部分保留原本的灰階（邊緣比較平滑），其他地方全白；再把字拉到接近全黑
+    near = cv2.dilate(keep, np.ones((3, 3), np.uint8)) > 0
+    g = np.where(near, c, 255).astype(np.float32)
+    lo = float(np.percentile(c[keep > 0], 10))
+    g = np.clip((g - lo) * 255.0 / max(1.0, 235.0 - lo), 0, 255).astype(np.uint8)
+    out = g[y0:y1, x0:x1]
+    text_h = y1 - y0 - 2 * pad
+    k = min(3.0, max(1.0, PREP_TEXT_HEIGHT / max(1, text_h)))
+    if k > 1.01:
+        out = cv2.resize(out, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    return out
 
 
 def find_cells(gray: np.ndarray):
@@ -584,11 +639,15 @@ def extract_form(gray: np.ndarray, debug: bool = False):
         crops[fname] = gray[y:y + ch, x:x + cw]
         page_txt = cell_text[j]
         if fname in NUMERIC_FIELDS:
-            # 數字欄位辨識三次（整頁、單格拉寬 1.6 倍、2.2 倍）再投票
-            reads = [page_txt] + [ocr_cell(crops[fname], s) for s in (1.6, 2.2)]
+            # 數字欄位辨識四次（整頁、單格原圖拉寬 1.6 倍、前處理後拉寬 1.6、2.2 倍）再投票
+            reads = [page_txt, ocr_cell(crops[fname], 1.6, prep=False)] + [ocr_cell(crops[fname], s) for s in (1.6, 2.2)]
             values[fname], alts[fname] = vote(fname, reads)
         else:
-            values[fname] = page_txt if page_txt.strip() else ocr_cell(crops[fname])
+            # 文字欄位：整頁辨識為主；前處理後的單格辨識結果不同時當作備選（和清冊相符時會提示「其中一次相符」）
+            cell_txt = ocr_cell(crops[fname])
+            values[fname] = page_txt if page_txt.strip() else cell_txt
+            if cell_txt.strip() and norm_text(cell_txt) != norm_text(values[fname]):
+                alts[fname] = [cell_txt]
 
     boxes = {fname: (cells[lab], cells[j]) for fname, (lab, j) in found.items()}
     vis = None
@@ -936,9 +995,23 @@ def same(fname, x, y):
         return OK
     if fname == "名稱" and (b.startswith(a + "/") or a.startswith(b + "/")):  # 「名稱/別名」
         return OK
-    if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.6 and re.search(_CJK, a + b):
-        return CHECK
+    if a and b and near(a, b):
+        return CHECK  # 近似：多半是辨識錯字，要人確認（不自動當成一致）
     return DIFF
+
+
+_OCR_LOOKALIKE = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "I": "1", "l": "1", "L": "1", "|": "1", "i": "1",
+                                "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2", "G": "6", " ": "", "　": ""})
+
+
+def near(a: str, b: str) -> bool:
+    """文字欄位「近似」（多半是辨識錯字，要人確認）：
+    - 有中文：相似度 ≥ 0.6（差一兩個字）
+    - 英數字（型式、廠牌）：只差在辨識常搞混的字（O/0、l/1、S/5、B/8…）或空白；
+      數字本身不同（AB-123 和 AB-124）是真的不同，不算近似"""
+    if re.search(_CJK, a + b):
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
+    return a.translate(_OCR_LOOKALIKE).upper() == b.translate(_OCR_LOOKALIKE).upper()
 
 
 def compare_field(fname, form_val, item: LedgerItem | None, reg: "RegisterItem | None" = None):
@@ -975,8 +1048,79 @@ def compare_field(fname, form_val, item: LedgerItem | None, reg: "RegisterItem |
     res = DIFF if DIFF in fails.values() else CHECK
     why = f"需求單與{'、'.join(fails)}不同"
     if res == CHECK:
-        why += "；差異很小，可能是辨識誤差，請看掃描圖確認"
+        why = f"近似：需求單和{'、'.join(fails)}只差一點，多半是辨識錯字；看掃描圖沒問題就按「欄位無異常」"
     return disp, lv, rv, res, why
+
+
+# ---------------------------------------------------------------- 錯字對照表
+
+TYPO_FILE = "錯字對照表.json"
+TEXT_FIELDS = ("名稱", "廠牌", "型式")  # 只有文字欄位會自動更正；編號、分號、單價、日期一律要完全一致
+
+
+class Typos:
+    """辨識錯字對照表：{欄位: {辨識結果: 正確值}}，存在程式旁的 錯字對照表.json（可以用記事本改）。
+
+    使用者把文字欄位標成「無異常」（掃描圖上的字其實是對的，只是辨識錯）時，
+    記下「辨識結果 → 清冊（或減損單）上的值」；下次辨識出一樣的錯字就自動更正，並在說明寫「已自動更正」。"""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path
+        self.map: dict[str, dict[str, str]] = {}
+        if path and path.exists():
+            try:
+                d = json.loads(path.read_text(encoding="utf-8"))
+                self.map = {f: {str(k): str(v) for k, v in (d.get(f) or {}).items()} for f in TEXT_FIELDS}
+            except (OSError, ValueError, AttributeError):
+                self.map = {}
+
+    def fix(self, fname, text):
+        """有對照就回傳正確值，沒有回傳 None。"""
+        if fname not in TEXT_FIELDS or not text:
+            return None
+        return self.map.get(fname, {}).get(norm_text(text))
+
+    def learn(self, fname, wrong, right) -> bool:
+        """記下一筆錯字。差太多的（相似度 < 0.5，多半不是辨識錯字，例如別名）不記。"""
+        w, r = norm_text(wrong), (right or "").strip()
+        if fname not in TEXT_FIELDS or not w or not r or w == norm_text(r):
+            return False
+        if difflib.SequenceMatcher(None, w, norm_text(r)).ratio() < 0.5:
+            return False
+        if self.map.get(fname, {}).get(w) == r:
+            return False
+        self.map.setdefault(fname, {})[w] = r
+        return True
+
+    def save(self):
+        if not self.path:
+            return
+        data = {"說明": "辨識錯字對照表：欄位 → {辨識結果: 正確值}。可以直接刪改；整個檔案刪掉就重新開始記。"}
+        data.update({f: dict(sorted(m.items())) for f, m in self.map.items() if m})
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_typos() -> Typos:
+    return Typos(HERE / TYPO_FILE)
+
+
+def learn_typos(details, typos: Typos | None = None) -> int:
+    """從使用者確認無異常的欄位學錯字：details 是 (需求單, 減損單品項, 欄位, 需求單值, 減損單值, 結果, 說明, 清冊值)。
+    回傳新記的筆數（有新的就存檔）。"""
+    typos = typos or load_typos()
+    n = 0
+    for d in details:
+        f, _item, fname, _fv, lv, res, _why, rv = d[:8]
+        if res == OK or fname not in TEXT_FIELDS or fname in getattr(f, "orig", {}):
+            continue
+        raw = f.values.get(fname, "")
+        if raw and typos.fix(fname, raw):
+            continue  # 已經自動更正過
+        if typos.learn(fname, raw, rv if rv else lv):
+            n += 1
+    if n:
+        typos.save()
+    return n
 
 
 class Matcher:
@@ -985,7 +1129,8 @@ class Matcher:
     ledger 是 None 時是「第一輪檢查」：還沒登錄系統、沒有減損單，只和清冊比對，
     並檢查清冊上的資料狀態（不是現存的，多半已經報廢過，系統登錄不了）。"""
 
-    def __init__(self, ledger: list[LedgerItem] | None, register: "Register | None" = None):
+    def __init__(self, ledger: list[LedgerItem] | None, register: "Register | None" = None, typos: Typos | None = None):
+        self.typos = typos if typos is not None else load_typos()
         self.first_round = ledger is None
         self.by_key = {}
         for it in ledger or []:
@@ -1099,10 +1244,15 @@ class Matcher:
     def _fields(self, f, item, reg, worst, note, details):
         """逐欄比對，結果加進 details；回傳整頁的 row。"""
         for fname in FORM_FIELDS:
-            out = compare_field(fname, f.values.get(fname), item, reg)
+            raw = f.values.get(fname)
+            auto = None if fname in f.orig else self.typos.fix(fname, raw)  # 人工更正過的不動
+            out = compare_field(fname, auto or raw, item, reg)
             if out is None:
                 continue  # 減損單、清冊都沒有這個欄位
             fv, lv, rv, res, why = out
+            if auto:
+                why = "；".join(x for x in (why, f"已自動更正：辨識「{raw}」→「{auto}」（錯字對照表）") if x)
+                note.append(f"{fname}已自動更正（辨識「{raw}」→「{auto}」）")
             if res == DIFF and any((compare_field(fname, a, item, reg) or (0, 0, 0, DIFF))[3] == OK
                                    for a in f.alts.get(fname, [])):
                 res, why = CHECK, "多次辨識結果不同，其中一次相符，請看掃描圖確認"

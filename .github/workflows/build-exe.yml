@@ -10,6 +10,7 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,6 +39,7 @@ jobs:
       - name: 確認程式能載入（匯入核心模組）
         run: python -c "import 報廢比對, 比對介面; print('import ok')"
       - name: 介面自動測試（假資料：審核、快捷鍵、拖移、視窗大小，並截圖）
+        timeout-minutes: 5
         run: python tests/ui_smoke.py smoke_shots
       - name: 打包的 exe 能開啟（開 8 秒後自動關閉）
         shell: pwsh
@@ -47,7 +49,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "exe 結束碼 $($p.ExitCode)" }
           Write-Host "exe 正常啟動、關閉"
           # 試開時產生的設定檔、資料夾不要放進發佈檔
-          Remove-Item -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\介面設定.json", "發佈\報廢需求單比對\人工確認紀錄.json"
+          Remove-Item -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\介面設定.json", "發佈\報廢需求單比對\人工確認紀錄.json", "發佈\報廢需求單比對\錯字對照表.json"
           foreach ($d in "需求單掃描", "減損單", "清冊", "辨識暫存") { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\$d" }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -68,6 +70,7 @@ jobs:
   # 原 repo 的測試（真的點擊）：用存好的辨識結果，不用裝 OCR，約 2～3 分鐘
   regression:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
