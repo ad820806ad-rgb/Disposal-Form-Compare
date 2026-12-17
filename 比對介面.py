@@ -30,7 +30,7 @@ import 報廢比對 as core
 import 柔和主題 as soft
 import 標籤 as labels
 
-VERSION = "1.0"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.1"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED)
@@ -663,7 +663,7 @@ class App(tk.Tk):
         self.btn_copy = ttk.Button(P[1], text="複製登錄清單", style="Accent.TButton", command=self.copy_reg_list)
         self.btn_copy.pack(side="right", padx=(8, 0))
         # ③ 查當時單號：無法登錄（減損中）和已減損的頁
-        self.btn_lookup = ttk.Button(P[2], text="複製查詢清單…", style="Accent.TButton", command=self.lookup_docs)
+        self.btn_lookup = ttk.Button(P[2], text="複製/貼上查詢清單…", style="Accent.TButton", command=self.lookup_docs)
         self.btn_lookup.pack(side="right", padx=(8, 0))
         Tooltip(self.btn_lookup, "複製無法登錄、已減損品項的編號、分號，\n"
                                  "用書籤到異動單列表頁查當時的減損單號，查完貼回來，寫進報表")
@@ -2062,6 +2062,43 @@ class App(tk.Tk):
         var_src.trace_add("write", lambda *a: self._labels_refresh())
         lb["lbl_n"] = ttk.Label(frm, text="", font=(UI_FONT, 11, "bold"))
         lb["lbl_n"].pack(anchor="w", pady=(14, 0))
+        # 勾選清單：預設全勾，取消勾的不印（點一下切換；選好幾列按空白鍵一起切換）
+        lb["unchecked"], lb["shown_keys"] = set(), None
+        lb["var_q"] = var_q = tk.StringVar()
+        tb = ttk.Frame(frm)
+        tb.pack(fill="x", pady=(6, 2))
+        ttk.Label(tb, text="只印勾選的：").pack(side="left")
+        lb["btn_all"] = ttk.Button(tb, text="全選", command=lambda: self._labels_check_all(True))
+        lb["btn_all"].pack(side="left", padx=(0, 6))
+        lb["btn_none"] = ttk.Button(tb, text="全不選", command=lambda: self._labels_check_all(False))
+        lb["btn_none"].pack(side="left")
+        lb["ent_q"] = ttk.Entry(tb, textvariable=var_q, width=18)
+        lb["ent_q"].pack(side="right")
+        ttk.Label(tb, text="搜尋").pack(side="right", padx=(0, 6))
+        Tooltip(lb["ent_q"], "打編號、名稱或保管人的幾個字，只列出符合的（全選／全不選只作用在列出來的）")
+        lf = ttk.Frame(frm)
+        lf.pack(fill="both", expand=True)
+        cols = ("chk", "code", "name", "keeper")
+        lb["tree"] = tv = ttk.Treeview(lf, columns=cols, show="headings", height=9, selectmode="extended")
+        for c, t, w, st in (("chk", "印", 44, False), ("code", "編號－分號", 170, False),
+                            ("name", "名稱", 200, True), ("keeper", "保管人", 90, False)):
+            tv.heading(c, text=t)
+            tv.column(c, width=w, minwidth=w if c == "chk" else 40, stretch=st, anchor="center" if c == "chk" else "w")
+        sb = ttk.Scrollbar(lf, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+
+        def click(e):
+            if tv.identify_region(e.x, e.y) != "cell":
+                return None
+            row = tv.identify_row(e.y)
+            if row and not (e.state & 0x0005):  # 按著 Ctrl／Shift 是多選，不切換
+                self._labels_toggle([row])
+            return None
+        tv.bind("<ButtonRelease-1>", click)
+        tv.bind("<space>", lambda e: (self._labels_toggle(list(tv.selection())), "break")[1])
+        var_q.trace_add("write", lambda *a: self._labels_fill_tree(force=True))
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(10, 0))
         lb["btn_go"] = ttk.Button(b, text="產生 Word 標籤…", style="Accent.TButton", command=self.make_labels)
@@ -2083,11 +2120,16 @@ class App(tk.Tk):
             lb["lbl_forms"].configure(text=f"另有 {lb['missing']} 頁在清冊找不到，不會印" if lb["missing"] else "")
             if not n and lb["var_src"].get() == "forms":
                 lb["var_src"].set("filter")
+        self._labels_fill_tree()
         its = self._labels_chosen()
+        cands = self._labels_candidates()
         if lb["reg"] is None:
             txt, color = "清冊還沒載入好（看步驟 1 的「清冊：已載入 N 筆」）", RED
         elif its:
-            txt, color = f"共 {len(its)} 張標籤，{(len(its) + labels.PER_PAGE - 1) // labels.PER_PAGE} 頁", TEXT
+            part = f"（勾了 {len(its)} / {len(cands)} 筆）" if len(its) < len(cands) else ""
+            txt, color = f"共 {len(its)} 張標籤，{(len(its) + labels.PER_PAGE - 1) // labels.PER_PAGE} 頁{part}", TEXT
+        elif cands:
+            txt, color = f"{len(cands)} 筆都沒勾，請在下面勾要印的", RED
         elif lb["var_src"].get() == "filter" and not (lb["var_unit"].get().strip() or lb["var_keeper"].get().strip()):
             txt, color = "請選擇保管單位或保管人", TEXT2
         else:
@@ -2095,7 +2137,56 @@ class App(tk.Tk):
         lb["lbl_n"].configure(text=txt, foreground=color)
         lb["btn_go"].configure(state="normal" if its else "disabled")
 
+    def _label_key(self, it):
+        return "|".join(map(str, self.lb["reg"].key(it.values.get("編號"), it.values.get("分號"))))
+
     def _labels_chosen(self):
+        """要印的：符合條件、而且清單上有勾的。"""
+        off = self.lb["unchecked"]
+        return [it for it in self._labels_candidates() if self._label_key(it) not in off]
+
+    def _labels_fill_tree(self, force=False):
+        """勾選清單：列出符合條件的品項（搜尋框有字時只列符合的）。條件沒變就不重建，捲動位置不跳。"""
+        lb = self.lb
+        tv = lb["tree"]
+        q = lb["var_q"].get().strip()
+        cands = self._labels_candidates()
+        if q:
+            cands = [it for it in cands if any(q in str(it.values.get(k, "")) for k in ("編號", "分號", "名稱", "保管人", "保管單位"))
+                     or q in "{}-{}".format(it.values.get("編號", ""), it.values.get("分號", ""))]
+        keys = tuple(self._label_key(it) for it in cands)
+        if not force and keys == lb["shown_keys"]:
+            return
+        lb["shown_keys"] = keys
+        tv.delete(*tv.get_children())
+        for it, k in zip(cands, keys):
+            v = it.values
+            tv.insert("", "end", iid=k, values=("☑" if k not in lb["unchecked"] else "☐",
+                                                 f"{v.get('編號', '')}-{v.get('分號', '')}", v.get("名稱", ""), v.get("保管人", "")))
+        st = "normal" if keys else "disabled"
+        lb["btn_all"].configure(state=st)
+        lb["btn_none"].configure(state=st)
+
+    def _labels_toggle(self, rows):
+        lb = self.lb
+        if not rows:
+            return
+        on = any(r in lb["unchecked"] for r in rows)  # 有沒勾的就全部勾起來，否則全部取消
+        self._labels_set(rows, on)
+
+    def _labels_check_all(self, on):
+        self._labels_set(list(self.lb["tree"].get_children()), on)
+
+    def _labels_set(self, rows, on):
+        lb = self.lb
+        for r in rows:
+            (lb["unchecked"].discard if on else lb["unchecked"].add)(r)
+            if lb["tree"].exists(r):
+                lb["tree"].set(r, "chk", "☑" if on else "☐")
+        self._labels_refresh()
+
+    def _labels_candidates(self):
+        """符合「要印哪些」條件的品項（還沒看勾選）。"""
         lb = self.lb
         reg = lb["reg"]
         if reg is None:
