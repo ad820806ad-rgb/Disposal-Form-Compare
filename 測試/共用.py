@@ -296,7 +296,7 @@ class UI:
         self.click(self.app.steps[i]["title"])
 
     def tab(self, i):
-        """點左邊的第 i 個分頁（需求單／減損單未對應／減損單自我檢查／無法登錄）。"""
+        """點左邊的第 i 個分頁（需求單／減損單未對應／減損單自我檢查／無法登錄；減損單的兩個只在第 3、4 步顯示）。"""
         nb = self.app.nb
         nb.update_idletasks()
         for x in range(4, nb.winfo_width(), 6):

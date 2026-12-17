@@ -55,7 +55,8 @@ def r1(u):
     app.update()
     u.select(1)
     u.select(1)
-    u.click(app.btn_fixed)
+    if app.btn_fixed.winfo_ismapped():  # 無法登錄的頁不能勾已修改：按鈕不會出現
+        u.click(app.btn_fixed)
     app._refresh_notreg_tab()
     check(not tv.item(tv.get_children()[0], "open"), "收合的組在重新整理後維持收合")
     u.tab(3)

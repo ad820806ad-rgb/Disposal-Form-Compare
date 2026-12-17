@@ -23,7 +23,8 @@ def r1(u):
     eq(app.lbl_r2.cget("text"), "已選 3 頁：", "按鈕列左邊顯示已選頁數")
     eq(str(app.btn_correct.cget("state")), "disabled", "更正編號停用")
     eq(str(app.btn_mark_field.cget("state")), "disabled", "欄位標記停用")
-    eq(app.btn_exclude.cget("text"), "⊘ 抽除", "抽除按鈕")
+    check(app.btn_notreg.winfo_ismapped() and not app.btn_correct.winfo_ismapped() and not app.btn_mark_field.winfo_ismapped(),
+          "底部只顯示能按的按鈕")
     saves[0] = 0
     u.click(app.btn_notreg)
     eq(u.results(), ["無法登錄"] * 3, "3 頁一起標無法登錄")
@@ -46,9 +47,8 @@ def r1(u):
     u.click(app.btn_registered)
     check(all(app.ov.is_registered(app.results[i][0][0]) for i in range(3)), "3 頁一起已登錄")
     check("無法登錄" not in u.results(), "標已登錄時無法登錄一起取消")
-    n = len(u.dialogs())
-    u.click(app.btn_correct)
-    check(str(app.btn_correct.cget("state")) == "disabled" and len(u.dialogs()) == n, "多選時「更正」按不下去（一次只能改一頁）")
+    check(str(app.btn_correct.cget("state")) == "disabled" and not app.btn_correct.winfo_ismapped(),
+          "多選時沒有「更正」按鈕（一次只能改一頁）")
     u.click_row(app.tree, "0")
     u.key("a", ("ctrl",))
     eq(len(app.tree.selection()), 3, "Ctrl+A 全選")
@@ -64,7 +64,7 @@ def r1(u):
     eq(app.menu.entrycget(6, "label"), "⊘ 抽除選取的 2 頁", "選單寫出頁數")
     u.click_row(app.tree, "2", button=3)
     eq(app.tree.selection(), ("2",), "在範圍外按右鍵：只選那一頁")
-    eq(app.menu.entrycget(6, "label"), "⊘ 抽除此頁（誤放的需求單）", "單頁的選單文字")
+    eq(app.menu.entrycget(6, "label"), "⊘ 抽除此頁", "單頁的選單文字")
 
     section("「無法登錄」分頁抽除整張單")
     u.select(0, 1, 2)
@@ -79,9 +79,9 @@ def r1(u):
     has(u.msgs[-1][2], "抽除選取的 2 頁", "抽除前確認頁數")
     eq(u.results(), ["已抽除", "已抽除", "無法登錄"], "那張單底下的 2 頁都抽除")
     eq(app.nb.tab(3, "text"), "無法登錄（1）", "分頁跟著更新")
+    del app.menu.tk_popup  # 換回真的右鍵選單
     u.select(0, 1)
-    eq(app.btn_exclude.cget("text"), "↺ 恢復", "選已抽除的頁：按鈕是恢復")
-    u.click(app.btn_exclude)
+    u.right_click_row(1, "恢復選取的 2 頁")
     eq(u.results(), ["無法登錄"] * 3, "一起恢復")
     u.close()
 

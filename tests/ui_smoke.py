@@ -186,7 +186,8 @@ class Smoke:
         self.settle(400)
 
     def enter_review(self):
-        self.click(self.app.rb_review)  # 「審核待處理」
+        a = self.app
+        self.click(a.btn_review1 if a.btn_review1.winfo_ismapped() else a.btn_review2)  # 步驟面板的「開始審核」
         self.settle(400)
 
     def exit_review(self):
@@ -234,6 +235,9 @@ class Smoke:
         forms, register = make_data()
         self.settle(800)
         self.shot("start_empty")
+        self.check(a.start_card.winfo_ismapped() and not a.pw.winfo_ismapped(), "剛打開：只有起步卡，清單和預覽還沒出現")
+        self.check(a.btn_start.winfo_ismapped(), "起步卡有「開始檢查」")
+        self.check(not a.pbar.winfo_ismapped() and not a.btn_stop.winfo_ismapped(), "沒在辨識：沒有進度條、停止")
 
         print("辨識中的旋轉圖示")
         a._busy(True)
@@ -253,6 +257,10 @@ class Smoke:
         self.feed(forms, register)
         self.check(a._pending() == 6, f"待處理 6 頁（實際 {a._pending()}）")
         self.check(a.btn_review1.winfo_ismapped(), "步驟面板有「開始審核」")
+        self.check(not a.start_card.winfo_ismapped() and a.pw.winfo_ismapped(), "有結果：起步卡收起來，清單和預覽出現")
+        self.check(a.nb.tab(1, "state") == "hidden" and a.nb.tab(2, "state") == "hidden", "第一步不顯示減損單的分頁")
+        self.check("6" not in a.btn_next.cget("text") and "6" not in a.steps[0]["sub"].cget("text"),
+                   "待處理頁數只寫在「開始審核」按鈕和統計數字")
         self.shot("list_1440")
 
         print("視窗大小")
@@ -262,7 +270,8 @@ class Smoke:
             bar_end = a.step_bar.winfo_rootx() + a.step_bar.winfo_width() - a.winfo_rootx()
             self.check(right <= a.winfo_width() + 1, f"{w}x{h}：右上按鈕沒有被擠出視窗（{right} ≤ {a.winfo_width()}）")
             self.check(bar_end <= a.btn_folders.winfo_rootx() - a.winfo_rootx(), f"{w}x{h}：步驟條沒有蓋到按鈕")
-            act_end = max(b.winfo_rootx() + b.winfo_width() for b in (a.btn_exclude, a.btn_unmark)) - a.winfo_rootx()
+            vis = [b for _r, bs in a._act_rows for b in bs if b.winfo_ismapped()]
+            act_end = max((b.winfo_rootx() + b.winfo_width() for b in vis), default=0) - a.winfo_rootx()
             self.check(act_end <= a.winfo_width(), f"{w}x{h}：預覽下方的按鈕都看得到（{act_end} ≤ {a.winfo_width()}）")
             self.shot(f"list_{w}x{h}")
 
@@ -332,17 +341,17 @@ class Smoke:
         print("右鍵選單")
         items = a._canvas_menu_items("名稱")
         labels = [it[0] for it in items if it]
-        self.check(any("這個欄位標記為無異常" in t for t in labels) and any("抽除此頁" in t for t in labels)
+        self.check(any("欄位無異常" in t for t in labels) and any("抽除此頁" in t for t in labels)
                    and any("更正編號" in t for t in labels), "右鍵選單有欄位、整頁、更正、抽除等動作")
         self.check(any(it and it[1] == "unmark" and it[2] for it in items), "已標記的頁可以「取消標記」")
         tgt = next(i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK))
         self.goto(tgt)
         fx = next(d[2] for d in a.results[tgt][1] if d[5] != ui.OK and d[2] in a.results[tgt][0][0].boxes)
         x, y = self.field_xy(fx)
-        err = real.right_click_pick(a, a.canvas, x, y, "整頁標記為無異常")
+        err = real.right_click_pick(a, a.canvas, x, y, "整頁無異常")
         self.settle(300)
         self.check(err is None and a._row_status(tgt) == ui.CONFIRMED,
-                   f"真的按右鍵選「整頁標記為無異常」（第 {tgt + 1} 頁：{a._row_status(tgt)}{'，' + err if err else ''}）")
+                   f"真的按右鍵選「整頁無異常」（第 {tgt + 1} 頁：{a._row_status(tgt)}{'，' + err if err else ''}）")
 
         print("快捷鍵設定")
         self.click(next(w for w in all_widgets(a) if isinstance(w, ui.ttk.Button) and w.cget("text") == "快捷鍵"))

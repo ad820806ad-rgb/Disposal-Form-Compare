@@ -1,4 +1,4 @@
-"""標籤（開畫面）：「標籤」分頁選保管單位／保管人、紙張，按「產生 Word 標籤…」，檢查 Word 內容和版面
+"""標籤（開畫面）：右上「產生標籤…」開視窗，選保管單位／保管人、紙張，按「產生 Word 標籤…」，檢查 Word 內容和版面
 （和原「產生文件」程式相同：A4、3 欄 × 9 列、標楷體、白紙印格線）。也可以印這次需求單上的品項。只用假資料。"""
 from docx import Document
 
@@ -17,10 +17,12 @@ def doc_info(path):
 
 
 def r1(u):
+    section("產生標籤視窗")
+    n = len(u.dialogs())
+    u.click(app.btn_labels)
+    u.wait_dialog(n)
+    check(app._labels_shown(), "按右上「產生標籤…」開視窗")
     lb = app.lb
-    section("標籤分頁")
-    u.tab(4)
-    check(app._labels_shown(), "點「標籤」分頁")
     has(lb["lbl_n"].cget("text"), "請選擇保管單位或保管人", "還沒選時提示要選")
     eq(str(lb["btn_go"].cget("state")), "disabled", "還沒選時不能按產生")
     eq(list(lb["cb_unit"].cget("values")), ["總務科"], "保管單位清單來自清冊")

@@ -58,7 +58,7 @@ def stuck(u):
     has(u.last_msg(), "其中 2 筆是書籤勾不上", "匯入訊息說明勾不上的筆數")
     has(u.last_msg(), "有 1 筆在需求單中找不到對應的頁面", "對不到的也有說明")
     u.select(0)
-    u.click(app.btn_exclude)
+    u.right_click_row(0, "抽除此頁")
     eq(u.results()[0], "已抽除", "確認處理過的抽除")
     u.close()
 

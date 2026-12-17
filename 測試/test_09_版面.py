@@ -54,7 +54,7 @@ def small(u):
     app = u.app
     u.select(1)
     app.update()
-    for b in (app.btn_fixed, app.btn_correct, app.btn_notreg, app.btn_registered, app.btn_exclude):
+    for b in (app.btn_fixed, app.btn_correct, app.btn_notreg, app.btn_registered):
         right = b.winfo_rootx() + b.winfo_width()
         check(b.winfo_ismapped() and right <= app.winfo_rootx() + app.winfo_width(), f"「{b.cget('text')}」看得到")
     for i, c in enumerate(app.panels):  # 每一步的面板切過去看，按鈕都在面板裡

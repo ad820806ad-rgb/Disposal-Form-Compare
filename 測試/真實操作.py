@@ -275,8 +275,17 @@ def _patch_menus():
                 _pick["error"] = str(e)
                 idx, n = None, 0
             state = {"open": True}
-            later(0.6, lambda: _choose(idx, n, state))
+            _pick["busy"] = True
+
+            def go():
+                try:
+                    _choose(idx, n, state)
+                finally:
+                    _pick.pop("busy", None)
+            later(0.6, go)
             later(4.0, lambda: _dismiss(state))  # 保險：選不到時把選單關掉，測試記失敗，不要卡住
+            if not WIN:  # Tk（Linux）選單：放開右鍵時滑鼠若在項目上會觸發或關掉選單；選單開在滑鼠右下一點
+                x, y = x + 6, y + 6
             try:
                 return orig(self, x, y, entry)
             finally:
@@ -305,6 +314,9 @@ def _choose(idx, n, state):
                 time.sleep(0.05)
                 _up(1)
                 return
+    # Tk 選單出現在滑鼠下面，滑鼠停的那一項會被選起來；先把滑鼠移開，↓ 才會從第一項開始數
+    _move(2, 2)
+    time.sleep(0.15)
     for _ in range(n):
         _press_raw("down")
         time.sleep(0.08)
@@ -336,4 +348,8 @@ def right_click_pick(app, w, x, y, label_part, ms=600):
     if "label" in _pick:  # 按右鍵後沒有出現選單
         _pick.clear()
         return "按右鍵後沒有出現選單"
+    t0 = time.time()
+    while _pick.get("busy") and time.time() - t0 < 6:  # 等選單真的選完（↓ 按好幾次要一點時間）
+        pump(app, 50)
+    pump(app, 200)
     return _pick.pop("error", None)
