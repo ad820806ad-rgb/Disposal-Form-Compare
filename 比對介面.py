@@ -3328,8 +3328,20 @@ class App(tk.Tk):
     def _fit_details(self):
         """欄位表收合時：下面這塊剛好放得下原圖對照和按鈕，其他空間都給預覽圖。"""
         self._fit_job = None
-        if self._fields_open:
+        if self._fields_open:  # 欄位表展開：視窗變矮時，至少讓下面的按鈕露出來（自己拖的位置不動）
+            h = self.vp.winfo_height()
+            last, self._vp_last_h = getattr(self, "_vp_last_h", 0), h
+            if 100 <= h < last - 4:
+                self.details.update_idletasks()
+                fixed = self.details.winfo_reqheight() - self.tree_f.winfo_reqheight()
+                lim = max(120, h - fixed - 24 - int(self.vp.cget("sashwidth")))
+                try:
+                    if self.vp.sash_coord(0)[1] > lim:
+                        self.vp.sash_place(0, 0, lim)
+                except tk.TclError:
+                    pass
             return
+        self._vp_last_h = self.vp.winfo_height()
         h = self.vp.winfo_height()
         if h < 100:
             return
