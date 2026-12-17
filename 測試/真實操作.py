@@ -331,17 +331,28 @@ def _choose(idx, n, state):
         _press_raw("escape")
         return
     if WIN:
-        hwnd = _u32.FindWindowW("#32768", None)
-        if hwnd:
-            hmenu = _u32.SendMessageW(hwnd, 0x01E1, 0, 0)  # MN_GETHMENU
-            rc = wintypes.RECT()
-            if hmenu and _u32.GetMenuItemRect(None, hmenu, idx, ctypes.byref(rc)):
-                _move((rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2)
-                time.sleep(0.15)
-                _down(1)
-                time.sleep(0.05)
-                _up(1)
-                return
+        # 等選單真的顯示在畫面上（程式忙時 tk_popup 會晚一點才出現；選單還沒出來就點，會點到後面的清單）
+        _u32.FindWindowW.restype = wintypes.HWND
+        _u32.WindowFromPoint.argtypes = [wintypes.POINT]
+        _u32.WindowFromPoint.restype = wintypes.HWND
+        t0 = time.time()
+        while time.time() - t0 < 3.0:
+            hwnd = _u32.FindWindowW("#32768", None)
+            if hwnd and _u32.IsWindowVisible(hwnd):
+                hmenu = _u32.SendMessageW(hwnd, 0x01E1, 0, 0)  # MN_GETHMENU
+                rc = wintypes.RECT()
+                if hmenu and _u32.GetMenuItemRect(None, hmenu, idx, ctypes.byref(rc)):
+                    cx, cy = (rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2
+                    if _u32.WindowFromPoint(wintypes.POINT(cx, cy)) == hwnd:
+                        time.sleep(0.1)  # 選單動畫跑完
+                        _move(cx, cy)
+                        time.sleep(0.15)
+                        _down(1)
+                        time.sleep(0.05)
+                        _up(1)
+                        return
+            time.sleep(0.05)
+        _pick["error"] = "等不到選單出現在畫面上"
     # Tk 選單出現在滑鼠下面，滑鼠停的那一項會被選起來；先把滑鼠移開，↓ 才會從第一項開始數
     _move(2, 2)
     time.sleep(0.15)
