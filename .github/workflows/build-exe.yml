@@ -31,7 +31,7 @@ jobs:
             --workpath build --specpath build --distpath "發佈" 比對介面.py || exit /b 1
           del /q "發佈\報廢需求單比對\_internal\cv2\opencv_videoio_ffmpeg*.dll" 2>nul
           rmdir /s /q "發佈\報廢需求單比對\_internal\pymupdf\layout\resources\onnx" 2>nul
-          copy /y "使用說明.txt" "發佈\報廢需求單比對\" >nul
+          python 寫入使用說明.py "發佈\報廢需求單比對" || exit /b 1
           mkdir "發佈\報廢需求單比對\報廢登錄書籤" 2>nul
           copy /y "報廢登錄書籤\安裝書籤.html" "發佈\報廢需求單比對\報廢登錄書籤\" >nul
           if not exist "發佈\報廢需求單比對\報廢需求單比對.exe" exit /b 1

@@ -20,7 +20,7 @@ if errorlevel 1 (
 rem 移除用不到的大檔案（影片解碼、版面分析模型）
 del /q "發佈\報廢需求單比對\_internal\cv2\opencv_videoio_ffmpeg*.dll" 2>nul
 rmdir /s /q "發佈\報廢需求單比對\_internal\pymupdf\layout\resources\onnx" 2>nul
-copy /y "使用說明.txt" "發佈\報廢需求單比對\" >nul
+".venv\Scripts\python.exe" 寫入使用說明.py "發佈\報廢需求單比對"
 rem 財產系統用的「報廢批次登錄」書籤（只放安裝頁；原始碼、測試頁不放）
 mkdir "發佈\報廢需求單比對\報廢登錄書籤" 2>nul
 copy /y "報廢登錄書籤\安裝書籤.html" "發佈\報廢需求單比對\報廢登錄書籤\" >nul
