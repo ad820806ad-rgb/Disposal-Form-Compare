@@ -890,16 +890,19 @@ class App(tk.Tk):
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
         # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有減損單）的對照，各佔一半
         # 高度固定（不隨欄位內容變），換欄位、換頁時預覽圖才不會上下跳；文字太長就截斷，滑鼠停著看完整內容
-        self.crop_box = tk.Frame(df, bg=SURFACE, height=150)
-        self.crop_box.grid_propagate(False)
+        # 做法：每一塊的行數固定（標題一行、值固定列數、說明固定兩行、原圖區固定高），高度自然就不變，各平台字型都準
+        self.crop_box = tk.Frame(df, bg=SURFACE)
         self.crop_box.rowconfigure(0, weight=1)
         self.crop_box.columnconfigure((0, 1), weight=1, uniform="half")
         cl = tk.Frame(self.crop_box, bg=FILL, padx=12, pady=8)
         cl.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         self.lbl_crop_title = tk.Label(cl, text="", bg=FILL, fg=TEXT2, font=(UI_FONT, 9, "bold"), anchor="w")
         self.lbl_crop_title.pack(anchor="w", fill="x")
-        self.lbl_crop_img = tk.Label(cl, bg=FILL, fg=TEXT2, bd=0, anchor="w", justify="left")
-        self.lbl_crop_img.pack(anchor="w", fill="x", pady=(4, 0))
+        self.crop_hold = tk.Frame(cl, bg=FILL, height=CROP_MAX_H)  # 原圖區固定高度
+        self.crop_hold.pack_propagate(False)
+        self.crop_hold.pack(fill="x", pady=(4, 0))
+        self.lbl_crop_img = tk.Label(self.crop_hold, bg=FILL, fg=TEXT2, bd=0, anchor="nw", justify="left")
+        self.lbl_crop_img.pack(anchor="nw")
         cr = self.cmp_box = tk.Frame(self.crop_box, bg=FILL, padx=14, pady=8)
         cr.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
         self.lbl_cmp_head = tk.Label(cr, text="", bg=FILL, font=(UI_FONT, 10, "bold"), anchor="w")
@@ -921,7 +924,7 @@ class App(tk.Tk):
         self._crop_w = 0
         self._cmp_last = None
         self.crop_box.bind("<Configure>", self._on_crop_resize)
-        for w in (cl, self.lbl_crop_img):
+        for w in (cl, self.crop_hold, self.lbl_crop_img):
             Tooltip(w, "這個欄位的掃描原圖（比預覽清楚）。在預覽圖上點別的欄位框可以換")
         # 細項欄位表：預設收合，按「顯示全部欄位」才展開
         fb = self.fields_bar = ttk.Frame(df)
@@ -3389,15 +3392,18 @@ class App(tk.Tk):
     def _update_compare(self, d):
         """右半邊：這個欄位需求單、（減損單、）清冊的值和判定。只改文字和顏色，不重建元件。"""
         self._cmp_last = d
-        if d is None:
+        nrow = 2 if self.first_round else 3
+        if d is None:  # 沒選欄位：一樣保留行數（空白），高度才不會變
             self.cmp_box.configure(bg=FILL)
             self.cmp_rows.configure(bg=FILL)
-            self.lbl_cmp_head.configure(text="", bg=FILL)
-            for lab, val in self._cmp_cells:
-                lab.configure(text="", bg=FILL)
-                val.configure(text="", bg=FILL)
+            self.lbl_cmp_head.configure(text=" ", bg=FILL)
+            for k, (lab, val) in enumerate(self._cmp_cells):
+                lab.configure(text=" ", bg=FILL)
+                val.configure(text=" ", bg=FILL)
                 val._full = ""
-            self.lbl_cmp_why.configure(text="", bg=FILL)
+                (lab.grid, lab.grid_remove)[k >= nrow]()
+                (val.grid, val.grid_remove)[k >= nrow]()
+            self.lbl_cmp_why.configure(text=" \n ", bg=FILL)
             self.lbl_cmp_why._full = ""
             return
         fname, fv, lv, r, why = d[2:7]
@@ -3426,18 +3432,9 @@ class App(tk.Tk):
             else:
                 lab.grid_remove()
                 val.grid_remove()
-        self.lbl_cmp_why.configure(text=self._clip(why, self.lbl_cmp_why.cget("font"), tw, lines=2), bg=bg)
+        wt = self._clip(why, self.lbl_cmp_why.cget("font"), tw, lines=2) or " "
+        self.lbl_cmp_why.configure(text=wt if "\n" in wt else wt + "\n ", bg=bg)  # 固定兩行
         self.lbl_cmp_why._full = why or ""
-
-    def _crop_box_height(self, maxh):
-        """原圖／對照區固定高度：取左右兩邊最高需要的高度。"""
-        line = tk.font.Font(font=self.lbl_cmp_why.cget("font")).metrics("linespace")
-        head = tk.font.Font(font=self.lbl_cmp_head.cget("font")).metrics("linespace")
-        val = max(line, tk.font.Font(font=self._cmp_cells[0][1].cget("font")).metrics("linespace"))
-        nrow = 2 if self.first_round else 3
-        right = 16 + head + 4 + nrow * val + 4 + 2 * line + 4
-        left = 16 + tk.font.Font(font=self.lbl_crop_title.cget("font")).metrics("linespace") + 4 + maxh + 4
-        return max(left, right)
 
     def _update_crop(self):
         """選了一個欄位：左邊是該欄位的原始掃描圖（300 DPI，比預覽圖清楚很多），右邊是和清冊的對照。
@@ -3447,14 +3444,13 @@ class App(tk.Tk):
             img = self.results[self.shown][0][0].crops.get(self.sel_field)
             det = next((d for d in self._eff(self.shown)[1] if d[2] == self.sel_field), None)
         maxh = CROP_MAX_H if self.vp.winfo_height() > 560 else 72  # 小螢幕：原圖矮一點，預覽才有空間
-        bh = self._crop_box_height(maxh)
-        if int(self.crop_box.cget("height")) != bh:
-            self.crop_box.configure(height=bh)
+        if int(self.crop_hold.cget("height")) != maxh:
+            self.crop_hold.configure(height=maxh)
         if not self.crop_box.winfo_manager():
             self.crop_box.pack(side="top", fill="x", pady=(4, 2), before=self.fields_bar)
         self._update_compare(det)
         if det is None:
-            self.lbl_crop_title.configure(text="")
+            self.lbl_crop_title.configure(text=" ")
             msg = "辨識中…" if self.shown in self.raw_pages else "在預覽圖上點欄位框，這裡會放大原圖並和清冊對照"
             msg = self._clip(msg, self.lbl_crop_img.cget("font"), self._half_text_w(), lines=3) if self.shown is not None else ""
             self.lbl_crop_img.configure(image="", text=msg, bg=FILL)

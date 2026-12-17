@@ -289,7 +289,7 @@ class Smoke:
         self.check(not a.tree_f.winfo_ismapped() and a.crop_box.winfo_ismapped(), "細項欄位表預設收合，下面是原圖＋清冊對照")
         self.check("單價" in a.lbl_cmp_head.cget("text") and "不一致" in a.lbl_cmp_head.cget("text"),
                    f"對照自動選第一個有問題的欄位（{a.lbl_cmp_head.cget('text')}）")
-        lw = a.lbl_crop_img.master.winfo_width()
+        lw = a.crop_hold.master.winfo_width()
         rw = a.cmp_box.winfo_width()
         self.check(abs(lw - rw) <= 12, f"原圖和清冊對照各佔一半（{lw} / {rw}）")
 
