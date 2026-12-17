@@ -30,7 +30,7 @@ import 報廢比對 as core
 import 柔和主題 as soft
 import 標籤 as labels
 
-VERSION = "0.7"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "0.8"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
@@ -466,6 +466,14 @@ class App(tk.Tk):
         st.configure("TEntry", fieldbackground=SURFACE, bordercolor="#d2d2d7", lightcolor=SURFACE,
                      darkcolor=SURFACE, padding=(6, 4))
         st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
+        # 下拉選單：clam 預設唯讀時是灰底、箭頭是灰色方塊；改成和輸入框一樣白底細框
+        st.configure("TCombobox", fieldbackground=SURFACE, background=SURFACE, bordercolor="#d2d2d7",
+                     lightcolor=SURFACE, darkcolor=SURFACE, arrowcolor=TEXT2, padding=(6, 3))
+        st.map("TCombobox", fieldbackground=[("readonly", SURFACE), ("disabled", FILL)],
+               background=[("active", FILL), ("pressed", FILL), ("readonly", SURFACE)],
+               bordercolor=[("focus", ACCENT)], lightcolor=[("focus", SURFACE)],
+               selectbackground=[("readonly", SURFACE)], selectforeground=[("readonly", TEXT)],
+               foreground=[("readonly", TEXT)])
         for o in ("Vertical", "Horizontal"):
             st.configure(f"{o}.TScrollbar", background=LINE, troughcolor=SURFACE, bordercolor=SURFACE,
                          lightcolor=LINE, darkcolor=LINE, arrowcolor=TEXT2, gripcount=0, arrowsize=12)
@@ -496,6 +504,8 @@ class App(tk.Tk):
         for name in ("TButton", "Act.TButton", "Big.TButton", "Accent.TButton", "BigAccent.TButton", "Link.TButton",
                      "TFrame", "TLabel", "Sub.TLabel", "TCheckbutton", "TRadiobutton", "TNotebook"):
             st.configure(f"S.{name}", background=SURFACE)
+            if name.endswith("TButton"):
+                st.map(f"S.{name}", background=soft.same_bg(SURFACE))
         st.map("S.TCheckbutton", background=[("active", SURFACE)])
         st.map("S.TRadiobutton", background=[("active", SURFACE)])
         st.configure("S.TNotebook.Tab", background=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE, bordercolor=SURFACE)
@@ -814,10 +824,13 @@ class App(tk.Tk):
         tk.Label(legend, text="□", fg="#f09628", font=(UI_FONT, 10)).pack(side="left")
         ttk.Label(legend, text="欄位標題").pack(side="left")
         Tooltip(legend, "預覽圖上的框：綠色＝一致／已確認無誤／已修改，黃色＝需確認，紅色＝不一致；橘色框是欄位標題")
+        self._legend_want, self._head = True, head
+        head.bind("<Configure>", lambda e: self._fit_head())
 
         self.lbl_note = ttk.Label(right, text="", style="Sub.TLabel", anchor="w", justify="left")  # 這頁的說明（清單不再顯示）
         self.lbl_note.pack(fill="x", padx=(8, 0))
-        self.lbl_note.bind("<Configure>", lambda e: self.lbl_note.configure(wraplength=max(200, e.width - 10)))
+        self._note_full, self._note_w = "", 0
+        self.lbl_note.bind("<Configure>", self._on_note_resize)
         Tooltip(self.lbl_note, lambda: getattr(self, "_note_full", ""))
         self.vp = vp = tk.PanedWindow(right, orient="vertical", **sash)
         vp.pack(fill="both", expand=True, pady=(4, 0), padx=(6, 0))
@@ -876,24 +889,37 @@ class App(tk.Tk):
         self.btn_exclude.pack_forget()
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
         # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有減損單）的對照，各佔一半
-        self.crop_box = tk.Frame(df, bg=SURFACE)
+        # 高度固定（不隨欄位內容變），換欄位、換頁時預覽圖才不會上下跳；文字太長就截斷，滑鼠停著看完整內容
+        self.crop_box = tk.Frame(df, bg=SURFACE, height=150)
+        self.crop_box.grid_propagate(False)
+        self.crop_box.rowconfigure(0, weight=1)
         self.crop_box.columnconfigure((0, 1), weight=1, uniform="half")
-        cl = tk.Frame(self.crop_box, bg=FILL, padx=10, pady=8)
+        cl = tk.Frame(self.crop_box, bg=FILL, padx=12, pady=8)
         cl.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         self.lbl_crop_title = tk.Label(cl, text="", bg=FILL, fg=TEXT2, font=(UI_FONT, 9, "bold"), anchor="w")
-        self.lbl_crop_title.pack(anchor="w")
-        self.lbl_crop_img = tk.Label(cl, bg="#ffffff", bd=0)
-        self.lbl_crop_img.pack(anchor="w", pady=(4, 0))
-        cr = self.cmp_box = tk.Frame(self.crop_box, bg=FILL, padx=12, pady=8)
+        self.lbl_crop_title.pack(anchor="w", fill="x")
+        self.lbl_crop_img = tk.Label(cl, bg=FILL, fg=TEXT2, bd=0, anchor="w", justify="left")
+        self.lbl_crop_img.pack(anchor="w", fill="x", pady=(4, 0))
+        cr = self.cmp_box = tk.Frame(self.crop_box, bg=FILL, padx=14, pady=8)
         cr.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
         self.lbl_cmp_head = tk.Label(cr, text="", bg=FILL, font=(UI_FONT, 10, "bold"), anchor="w")
         self.lbl_cmp_head.pack(anchor="w", fill="x")
         self.cmp_rows = tk.Frame(cr, bg=FILL)
         self.cmp_rows.pack(anchor="w", fill="x", pady=(4, 0))
-        self.lbl_cmp_why = tk.Label(cr, text="", bg=FILL, fg=TEXT2, anchor="w", justify="left")
+        self.cmp_rows.columnconfigure(1, weight=1)
+        self._cmp_cells = []  # 需求單／減損單／清冊三列，建一次重複使用（不再每次刪掉重建）
+        for k in range(3):
+            lab = tk.Label(self.cmp_rows, text="", bg=FILL, fg=TEXT2, anchor="w")
+            val = tk.Label(self.cmp_rows, text="", bg=FILL, fg=TEXT, anchor="w", font=("Consolas", 12, "bold"))
+            lab.grid(row=k, column=0, sticky="w", padx=(0, 12))
+            val.grid(row=k, column=1, sticky="ew")
+            Tooltip(val, lambda v=val: getattr(v, "_full", ""))
+            self._cmp_cells.append((lab, val))
+        self.lbl_cmp_why = tk.Label(cr, text="", bg=FILL, fg=TEXT2, anchor="nw", justify="left")
         self.lbl_cmp_why.pack(anchor="w", fill="x", pady=(4, 0))
-        cr.bind("<Configure>", lambda e: self.lbl_cmp_why.configure(wraplength=max(120, e.width - 26)))
+        Tooltip(self.lbl_cmp_why, lambda: getattr(self.lbl_cmp_why, "_full", ""))
         self._crop_w = 0
+        self._cmp_last = None
         self.crop_box.bind("<Configure>", self._on_crop_resize)
         for w in (cl, self.lbl_crop_img):
             Tooltip(w, "這個欄位的掃描原圖（比預覽清楚）。在預覽圖上點別的欄位框可以換")
@@ -947,7 +973,7 @@ class App(tk.Tk):
         cv = tk.Canvas(box, width=28, height=28, bg=SURFACE, highlightthickness=0)
         cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
         cv.create_text(14, 14, text="3", fill="#ffffff", font=(UI_FONT, 10, "bold"))
-        cv.grid(row=4, column=0, sticky="n", pady=(14, 0), padx=(0, 12))
+        cv.grid(row=4, column=0, pady=(14, 0), padx=(0, 12))
         tk.Label(box, text="開始檢查（辨識完會告訴你哪些頁要審核）", bg=SURFACE, font=(UI_FONT, 11), anchor="w"
                  ).grid(row=4, column=1, columnspan=2, sticky="w", pady=(14, 0))
         self.btn_start = ttk.Button(box, text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
@@ -1138,6 +1164,8 @@ class App(tk.Tk):
             if self.shown is not None and self._is_listed(str(self.shown)):
                 self.tree.see(str(self.shown))
         self._update_cards()
+        self._need_key = None  # 切換模式後下面那塊高度不同：重新量一次
+        self.after(60, self._fit_details_soon)
 
     def _rv_key(self, e, fn):
         if not self._in_review or isinstance(e.widget, (ttk.Entry, tk.Entry)):
@@ -1232,7 +1260,8 @@ class App(tk.Tk):
             if not self.first_round:
                 vals.append(f"減損單　{'—' if lv is None else lv}")
             vals.append(f"清冊　　{'—' if rv is None else rv}")
-            tk.Label(box, text="\n".join(vals), bg=BG[r], font=("Consolas", 10), anchor="w", justify="left").pack(anchor="w")
+            tk.Label(box, text="\n".join(vals), bg=BG[r], font=("Consolas", 10), anchor="w", justify="left",
+                     wraplength=wrap).pack(anchor="w")
             if why:
                 tk.Label(box, text=why, bg=BG[r], fg=TEXT2, anchor="w", justify="left", wraplength=wrap).pack(anchor="w")
         if not probs and note:
@@ -2628,6 +2657,7 @@ class App(tk.Tk):
             (f, item, res, note), det = self._eff(idx)
             ledger_txt = f"　↔　減損單第{item.page}頁" if item else ""
             self.lbl_page.configure(text=f"{f.file} 第{f.page}頁　{sym(res)}{ledger_txt}", foreground=FG[res])
+            self.after_idle(self._fit_head)
             self._set_note(("【已登錄】" if self.ov.is_registered(f) and res != EXCLUDED else "") + (note or ""))
             # 有問題的欄位排前面（不一致 → 需確認 → 已確認／已修改 → 一致），同一類維持原本順序
             for d in sorted(det, key=lambda d: FIELD_ORDER.get(d[5], 3)):
@@ -2658,14 +2688,31 @@ class App(tk.Tk):
         self._render_soon()
 
     def _set_note(self, text):
-        """預覽標題下的說明：最多約兩行（完整內容在下面欄位表的「說明」，滑鼠停著也看得到）。"""
+        """預覽標題下的說明：固定一行（太長截斷，完整內容滑鼠停著看、或在欄位表「說明」欄）。
+        這一行一直在，沒有說明時是空白，預覽圖才不會因為有沒有說明而上下跳。"""
         self._note_full = text
-        short = text if len(text) <= 90 else text[:88] + "…"
-        self.lbl_note.configure(text=short)
-        if text and not self.lbl_note.winfo_manager():
-            self.lbl_note.pack(fill="x", padx=(8, 0), before=self.vp)
-        elif not text and self.lbl_note.winfo_manager():
-            self.lbl_note.pack_forget()
+        w = self.lbl_note.winfo_width()
+        if w < 50:
+            w = max(300, self.vp.winfo_width() - 20)
+        self.lbl_note.configure(text=self._clip(text, self.lbl_note.cget("font") or ttk.Style().lookup("Sub.TLabel", "font") or "TkDefaultFont", w - 12) if text else " ")
+
+    def _fit_head(self):
+        """預覽標題列：頁名太長時先收起圖例，不讓圖例被擠爛、文字疊在一起。"""
+        head = getattr(self, "_head", None)
+        if head is None:
+            return
+        used = sum(w.winfo_reqwidth() + 12 for w in head.pack_slaves() if w is not self.legend)
+        fits = used + self.legend.winfo_reqwidth() + 10 <= head.winfo_width()
+        on = self._legend_want and fits
+        if on and not self.legend.winfo_manager():
+            self.legend.pack(side="right", padx=(0, 10), after=self.lbl_zoom)
+        elif not on and self.legend.winfo_manager():
+            self.legend.pack_forget()
+
+    def _on_note_resize(self, e):
+        if abs(e.width - self._note_w) > 8:
+            self._note_w = e.width
+            self.after_idle(lambda: self._set_note(self._note_full))
 
     def _schedule_render(self):
         if self._resize_job:
@@ -3188,7 +3235,8 @@ class App(tk.Tk):
         st.configure("Act.TButton", padding=(-4, 0) if narrow == "xs" else 0)
         self.lbl_r1.configure(width=13 if narrow == "m" else 9, text=self._t("程式判斷錯了：", "判斷錯了："))
         self.lbl_r2.configure(width=13 if narrow == "m" else 9)
-        show(self.legend, narrow == "m", side="right", padx=(0, 10), after=self.lbl_zoom)
+        self._legend_want = narrow == "m"
+        self._fit_head()
         widths = {"page": 80, "key": 230, "resx": 150} if narrow == "m" else {"page": 64, "key": 170, "resx": 120}
         for cid, wd in widths.items():
             self.tree.column(cid, width=wd)
@@ -3282,7 +3330,17 @@ class App(tk.Tk):
         h = self.vp.winfo_height()
         if h < 100:
             return
+        self.details.update_idletasks()  # 先讓剛改的版面算好，不然量到的是上一頁的高度
         need = self.details.winfo_reqheight() + 4
+        row_h = max([self.btn_mark_field.winfo_reqheight() + 4]
+                    + [r.winfo_reqheight() + 4 for r, _ in self._act_rows if r.winfo_manager()])
+        if not self._in_review:  # 審核模式不顯示這些按鈕
+            need += sum(row_h for r, _ in self._act_rows if not r.winfo_manager())  # 先把收起來的按鈕列空間留好
+        # 下面按鈕列會隨頁面多一列少一列：只往上推不往回縮（視窗大小變了才重算），預覽圖才不會每換一頁就跳
+        key = (self.vp.winfo_width(), h // 8, self._in_review)
+        if getattr(self, "_need_key", None) != key:
+            self._need_key, self._need_max = key, 0
+        need = self._need_max = max(need, self._need_max)
         try:
             cur = self.vp.sash_coord(0)[1]
         except tk.TclError:
@@ -3296,57 +3354,122 @@ class App(tk.Tk):
             self._crop_w = e.width
             self.after_idle(self._update_crop)
 
+    def _half_text_w(self):
+        """右半邊可放文字的寬度（像素）。"""
+        w = self.crop_box.winfo_width()
+        if w < 50:
+            w = self.details.winfo_width()
+        return max(120, w // 2 - 5 - 2 * 14 - 6)
+
+    @staticmethod
+    def _clip(text, font, width, lines=1):
+        """把文字截到 lines 行、每行 width 像素以內（超過就加「…」）。回傳已換好行的字串。"""
+        f = tk.font.Font(font=font)
+        out, rest = [], str(text or "").replace("\n", " ")
+        while rest and len(out) < lines:
+            n = len(rest)
+            if f.measure(rest) > width:
+                lo, hi = 1, n
+                while lo < hi:  # 二分找這行放得下幾個字
+                    mid = (lo + hi + 1) // 2
+                    if f.measure(rest[:mid]) <= width:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                n = lo
+            out.append(rest[:n])
+            rest = rest[n:]
+        if rest:
+            last = out[-1]
+            while last and f.measure(last + "…") > width:
+                last = last[:-1]
+            out[-1] = last + "…"
+        return "\n".join(out)
+
     def _update_compare(self, d):
-        """右半邊：這個欄位需求單、（減損單、）清冊的值和判定。"""
-        for w in self.cmp_rows.winfo_children():
-            w.destroy()
+        """右半邊：這個欄位需求單、（減損單、）清冊的值和判定。只改文字和顏色，不重建元件。"""
+        self._cmp_last = d
         if d is None:
-            self.lbl_cmp_head.configure(text="", bg=FILL)
-            self.lbl_cmp_why.configure(text="")
             self.cmp_box.configure(bg=FILL)
+            self.cmp_rows.configure(bg=FILL)
+            self.lbl_cmp_head.configure(text="", bg=FILL)
+            for lab, val in self._cmp_cells:
+                lab.configure(text="", bg=FILL)
+                val.configure(text="", bg=FILL)
+                val._full = ""
+            self.lbl_cmp_why.configure(text="", bg=FILL)
+            self.lbl_cmp_why._full = ""
             return
         fname, fv, lv, r, why = d[2:7]
         rv = d[7] if len(d) > 7 else None
         bg = BG.get(r, FILL)
+        tw = self._half_text_w()
         self.cmp_box.configure(bg=bg)
         self.cmp_rows.configure(bg=bg)
-        self.lbl_cmp_head.configure(text=f"{fname}　{sym(r)}", bg=bg, fg=FG.get(r, TEXT))
+        self.lbl_cmp_head.configure(text=self._clip(f"{fname}　{sym(r)}", self.lbl_cmp_head.cget("font"), tw),
+                                    bg=bg, fg=FG.get(r, TEXT))
         rows = [("需求單（辨識）", fv)]
         if not self.first_round:
             rows.append(("減損單", lv))
         rows.append(("清冊", rv))
-        for k, (lab, val) in enumerate(rows):
-            tk.Label(self.cmp_rows, text=lab, bg=bg, fg=TEXT2, anchor="w").grid(row=k, column=0, sticky="w", padx=(0, 12))
-            tk.Label(self.cmp_rows, text="—" if val in (None, "") else val, bg=bg, fg=TEXT, anchor="w",
-                     font=("Consolas", 12, "bold")).grid(row=k, column=1, sticky="w")
-        self.lbl_cmp_why.configure(text=why or "", bg=bg)
+        lab_f = tk.font.Font(font=self._cmp_cells[0][0].cget("font"))
+        lw = max(lab_f.measure(t) for t, _ in rows) + 12 + 4  # 左欄寬度取最寬的標題
+        for k, (lab, val) in enumerate(self._cmp_cells):
+            if k < len(rows):
+                t, v = rows[k]
+                v = "—" if v in (None, "") else str(v)
+                lab.configure(text=t, bg=bg)
+                val.configure(text=self._clip(v, val.cget("font"), max(40, tw - lw)), bg=bg)
+                val._full = v
+                lab.grid()
+                val.grid()
+            else:
+                lab.grid_remove()
+                val.grid_remove()
+        self.lbl_cmp_why.configure(text=self._clip(why, self.lbl_cmp_why.cget("font"), tw, lines=2), bg=bg)
+        self.lbl_cmp_why._full = why or ""
+
+    def _crop_box_height(self, maxh):
+        """原圖／對照區固定高度：取左右兩邊最高需要的高度。"""
+        line = tk.font.Font(font=self.lbl_cmp_why.cget("font")).metrics("linespace")
+        head = tk.font.Font(font=self.lbl_cmp_head.cget("font")).metrics("linespace")
+        val = max(line, tk.font.Font(font=self._cmp_cells[0][1].cget("font")).metrics("linespace"))
+        nrow = 2 if self.first_round else 3
+        right = 16 + head + 4 + nrow * val + 4 + 2 * line + 4
+        left = 16 + tk.font.Font(font=self.lbl_crop_title.cget("font")).metrics("linespace") + 4 + maxh + 4
+        return max(left, right)
 
     def _update_crop(self):
-        """選了一個欄位：左邊是該欄位的原始掃描圖（300 DPI，比預覽圖清楚很多），右邊是和清冊的對照。"""
+        """選了一個欄位：左邊是該欄位的原始掃描圖（300 DPI，比預覽圖清楚很多），右邊是和清冊的對照。
+        這一塊一直保持同樣高度（沒選欄位時顯示提示），所以換頁、換欄位時預覽圖不會跳。"""
         img, det = None, None
         if self.sel_field and self.shown in self.results:
             img = self.results[self.shown][0][0].crops.get(self.sel_field)
             det = next((d for d in self._eff(self.shown)[1] if d[2] == self.sel_field), None)
-        if det is None:
-            if self.crop_box.winfo_manager():
-                self.crop_box.pack_forget()
-            self.lbl_crop_img.configure(image="")
-            self._crop_photo = None
-            self._fit_details_soon()
-            return
+        maxh = CROP_MAX_H if self.vp.winfo_height() > 560 else 72  # 小螢幕：原圖矮一點，預覽才有空間
+        bh = self._crop_box_height(maxh)
+        if int(self.crop_box.cget("height")) != bh:
+            self.crop_box.configure(height=bh)
         if not self.crop_box.winfo_manager():
             self.crop_box.pack(side="top", fill="x", pady=(4, 2), before=self.fields_bar)
         self._update_compare(det)
-        self.lbl_crop_title.configure(text=f"{self.sel_field}　掃描原圖")
-        self._fit_details_soon()
-        if img is None or not getattr(img, "size", 0):
-            self.lbl_crop_img.configure(image="", text="（這個欄位沒有掃描圖）", bg=FILL, fg=TEXT2)
+        if det is None:
+            self.lbl_crop_title.configure(text="")
+            msg = "辨識中…" if self.shown in self.raw_pages else "在預覽圖上點欄位框，這裡會放大原圖並和清冊對照"
+            msg = self._clip(msg, self.lbl_crop_img.cget("font"), self._half_text_w(), lines=3) if self.shown is not None else ""
+            self.lbl_crop_img.configure(image="", text=msg, bg=FILL)
             self._crop_photo = None
+            self._fit_details_soon()
+            return
+        self.lbl_crop_title.configure(text=self._clip(f"{self.sel_field}　掃描原圖", self.lbl_crop_title.cget("font"),
+                                                      self._half_text_w()))
+        if img is None or not getattr(img, "size", 0):
+            self.lbl_crop_img.configure(image="", text="（這個欄位沒有掃描圖）", bg=FILL)
+            self._crop_photo = None
+            self._fit_details_soon()
             return
         h, w = img.shape[:2]
-        bw = self.crop_box.winfo_width() if self.crop_box.winfo_width() > 50 else self.details.winfo_width()
-        avail = max(140, bw // 2 - 34)
-        maxh = CROP_MAX_H if self.vp.winfo_height() > 560 else 72  # 小螢幕：原圖矮一點，預覽才有空間
+        avail = self._half_text_w() + 2
         s = min(maxh / h, avail / w, 1.5)
         size = (max(1, int(w * s)), max(1, int(h * s)))
         cache = self.__dict__.setdefault("_crop_cache", OrderedDict())
@@ -3358,7 +3481,7 @@ class App(tk.Tk):
             while len(cache) > 60:
                 cache.popitem(last=False)
         photo = ImageTk.PhotoImage(im)
-        self.lbl_crop_img.configure(image=photo, text="", bg="#ffffff")
+        self.lbl_crop_img.configure(image=photo, text="", bg=FILL)
         self._crop_photo = photo
         self._fit_details_soon()
 

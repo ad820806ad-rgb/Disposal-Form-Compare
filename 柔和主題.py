@@ -93,6 +93,14 @@ def box(w, h, r, fill, margin=(0, 0, 0, 0), border=None, shadow=None, grad=None,
     return out.resize((W, H), Image.LANCZOS)
 
 
+STATES = ("disabled", "pressed", "active", "focus", "alternate", "selected", "readonly", "hover")
+
+
+def same_bg(color):
+    """所有狀態都用同一個底色（給 style.map 用）。"""
+    return [(st, color) for st in STATES] + [("", color)]
+
+
 class Soft:
     """建立所有圖片樣式。sc：螢幕縮放（Windows 150% → 1.5）。"""
 
@@ -124,10 +132,10 @@ class Soft:
         w = 2 * r + px(60)  # 中間留寬一點（貼磚次數少，畫得快）
         if kind == "primary":
             c = p["primary"]
-            m = (px(3), px(2), px(3), px(6))  # 下面留陰影
+            m = (px(6), px(3), px(6), px(9))  # 四周留空間給陰影（陰影超出圖片會被切成方塊）
             def raised(col, a):
                 return box(w, h, r, col, m, grad=(lighten(col, .22), darken(col, .06)), hilite=True,
-                           edge=darken(col, .3), shadow=(darken(col, .25), a, px(4), px(3)))
+                           edge=darken(col, .3), shadow=(darken(col, .25), a, px(2.5), px(2)))
             imgs = [("", raised(c, .45)), ("disabled", box(w, h, r, mix(c, p["surface"], .55), m)),
                     ("pressed", box(w, h, r, darken(c, .1), (m[0], m[1] + px(2), m[2], m[3] - px(2)), inset=darken(c, .5))),
                     ("active", raised(lighten(c, .08), .55))]
@@ -153,7 +161,8 @@ class Soft:
             ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]})]})])
         self.st.configure(name, foreground=fg, padding=0, anchor="center", font=font or self.font,
                           background=p["bg"], borderwidth=0)
-        self.st.map(name, foreground=[("disabled", dis_fg)])
+        # 停用、滑過、按下時底色不能變（clam 主題預設會換底色，圓角外就露出方塊）
+        self.st.map(name, foreground=[("disabled", dis_fg)], background=same_bg(p["bg"]))
 
     def card(self, name, fill=None, bgcol=None, radius=14, shadow=True):
         """圓角卡片（ttk.Frame 樣式）。內容要留 padding（約半徑）免得蓋到圓角。"""

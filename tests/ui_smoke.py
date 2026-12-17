@@ -293,6 +293,28 @@ class Smoke:
         rw = a.cmp_box.winfo_width()
         self.check(abs(lw - rw) <= 12, f"原圖和清冊對照各佔一半（{lw} / {rw}）")
 
+        print("換頁、換欄位時預覽圖不跳動，文字不超出框")
+        hs = set()
+        for i in (2, 3, 4, 6, 9, 10):
+            self.goto(i)
+            self.settle(250)
+            hs.add((a.canvas.winfo_height(), a.crop_box.winfo_height()))
+        self.check(len(hs) == 1, f"換了 6 頁，預覽和對照框高度都一樣（{sorted(hs)}）")
+        long_why = "近似：需求單和清冊只差一點（可能是辨識錯字），對照掃描圖確認後就按「欄位無異常」" * 2
+        a._update_compare(("", "", "型式", "X" * 60, "", ui.CHECK, long_why, "Y" * 60))
+        self.settle(200)
+        right = a.cmp_box.winfo_rootx() + a.cmp_box.winfo_width() - int(a.cmp_box.cget("padx")) + 2
+        ws = (a.lbl_cmp_why, a.lbl_cmp_head, *[v for _, v in a._cmp_cells if v.winfo_ismapped()])
+        over = [(w.cget("text")[:12], w.winfo_rootx() + w.winfo_reqwidth() - right) for w in ws
+                if w.winfo_rootx() + w.winfo_reqwidth() > right]
+        why = a.lbl_cmp_why.cget("text")
+        self.check(not over and why.count("\n") <= 1 and why.endswith("…"),
+                   f"很長的說明最多兩行、截斷加「…」，值和說明都在框內（超出 {over}）")
+        self.check(a.crop_box.winfo_height() in {h for _, h in hs}, "長文字不會把對照框撐高")
+        self.shot("compare_long_text")
+        self.goto(3)
+        self.settle(300)
+
         print("審核模式＋快捷鍵 W／S／A／D")
         diffs = [i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK)]
         a.tree.selection_set([str(i) for i in diffs])  # 清單多選了好幾頁，進審核後只能改畫面上這一頁
