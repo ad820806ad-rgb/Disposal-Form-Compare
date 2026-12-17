@@ -3346,7 +3346,8 @@ class App(tk.Tk):
         h, w = img.shape[:2]
         bw = self.crop_box.winfo_width() if self.crop_box.winfo_width() > 50 else self.details.winfo_width()
         avail = max(140, bw // 2 - 34)
-        s = min(CROP_MAX_H / h, avail / w, 1.5)
+        maxh = CROP_MAX_H if self.vp.winfo_height() > 560 else 72  # 小螢幕：原圖矮一點，預覽才有空間
+        s = min(maxh / h, avail / w, 1.5)
         size = (max(1, int(w * s)), max(1, int(h * s)))
         cache = self.__dict__.setdefault("_crop_cache", OrderedDict())
         hit = cache.get((id(img), size))
