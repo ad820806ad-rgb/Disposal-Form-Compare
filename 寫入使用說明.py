@@ -84,7 +84,9 @@ def main():
         return
     out, note = build(version)
     dest = Path(sys.argv[1]) / "使用說明.txt"
-    dest.write_text("\r\n".join(out) + "\r\n", encoding="utf-8-sig")  # 記事本開也不會亂碼
+    # newline=""：不要再讓 Windows 把 \n 換成 \r\n（否則變成 \r\r\n，記事本會每行多一個空行）
+    dest.write_text("\r\n".join(out) + "\r\n", encoding="utf-8-sig", newline="")  # utf-8-sig：記事本開也不會亂碼
+    assert b"\r\r" not in dest.read_bytes(), "使用說明換行重複"
     assert f"v{version}" in dest.read_text(encoding="utf-8-sig").splitlines()[0]
     print(f"使用說明.txt：{out[0]} {note}")
 
