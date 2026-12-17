@@ -8,7 +8,7 @@ app = u.app
 
 def r1(u):
     section("① 第一輪檢查")
-    eq(u.results(), ["一致", "不一致", "不一致"], "結果：一致、不一致（填錯）、不一致（清冊已減損）")
+    eq(u.results(), ["一致", "不一致", "已減損"], "結果：一致、不一致（填錯）、已減損（清冊已減損）")
     has(u.card(0), "完成", "①卡片顯示完成")
     check(app.report and app.report.exists(), "產生第一輪報表")
 
@@ -36,7 +36,7 @@ def r1(u):
 def r2(u):
     section("④ 第二輪比對（沿用第一輪的辨識和標記）")
     eq(u.results(), ["一致", "已修改", "無法登錄"], "第二輪結果")
-    has(u.card(3), "完成：2 頁都沒問題 ✓（另有無法登錄 1 頁）", "④卡片")
+    has(u.card(4), "完成：2 頁都沒問題 ✓（另有無法登錄 1 頁）", "⑤卡片")
     has(app.lbl_prog.cget("text"), "3 頁沿用辨識", "不重新辨識")
     check(app.report.name.startswith("比對結果_"), "產生第二輪報表", app.report.name)
     u.close()

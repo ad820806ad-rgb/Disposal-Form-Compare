@@ -4,7 +4,8 @@ from openpyxl import load_workbook
 
 from 共用 import HARD_PDF, FORMS_PDF, UI, check, eq, finish, has, section
 
-u = UI("03_人工確認與抽除", forms=(FORMS_PDF, HARD_PDF))
+# 第3頁 999 的清冊狀態改成「報廢中」（不是已減損）：仍是要審核的不一致頁
+u = UI("03_人工確認與抽除", forms=(FORMS_PDF, HARD_PDF), register_override={"999": {"資料狀態": "報廢中"}})
 app = u.app
 
 

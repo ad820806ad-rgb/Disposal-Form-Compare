@@ -30,10 +30,10 @@ import 報廢比對 as core
 import 柔和主題 as soft
 import 標籤 as labels
 
-VERSION = "0.9"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.0"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
-OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
-    core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
+OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED = (
+    core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED)
 SKIPPED = core.SKIPPED
 ALL = (*core.STATUSES, *SKIPPED)
 # 霧藍柔和極簡配色（柔和主題.py）：灰藍底、白色圓角卡片、主色藍只用在主要按鈕與目前位置，其他顏色只表示狀態
@@ -51,10 +51,12 @@ GREEN, RED, ORANGE, PURPLE = _P["ok"], _P["bad"], _P["chk"], "#6F3A93"
 GREEN_DOT = _P["ok_box"]
 LINE = "#C9D2DE"         # 步驟之間的線、未完成的圓圈
 # 已確認無誤、已修改和「一致」同樣用綠色，畫面比較單純；文字仍會標示狀態，前面加符號（不只靠顏色分辨）
-FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#566170", NOTREG: PURPLE}
+FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#566170", NOTREG: PURPLE,
+      REDUCED: "#2C6670"}
 BG = {OK: _P["ok_bg"], DIFF: _P["bad_bg"], CHECK: _P["chk_bg"], CONFIRMED: _P["ok_bg"], FIXED: _P["ok_bg"],
-      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", "running": "#E6EDFB"}
-SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", "running": "…"}
+      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", REDUCED: "#DDEFF0", "running": "#E6EDFB"}
+SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", REDUCED: "⊖",
+       "running": "…"}
 
 
 def sym(res):
@@ -71,8 +73,9 @@ UI_FONT = "Microsoft JhengHei UI"
 STEPS = [
     ("第一輪檢查", "辨識、和清冊比對", "辨識需求單，和清冊比對。填錯的先改紙本；已報廢過的標「無法登錄」。"),
     ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
+    ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的減損單號，查完貼回來。"),
     ("下載減損單", "放進減損單資料夾", "從財產系統下載物品減損單 PDF，放進減損單資料夾。"),
-    ("第二輪比對", "和減損單、清冊比對", "和減損單、清冊比對，確認登錄進系統的都正確。"),
+    ("第二輪比對", "減損單和已登錄的對", "確認減損單上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
 ]
 
 
@@ -282,10 +285,11 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
 
         def n_pages(cached, doc):
             return len(cached) if cached is not None else (doc.page_count if doc is not None else 1)
+        q.put(("file_pages", {p.name: n_pages(c, d) for p, _k, c, _done, d, _e in plan}))
         q.put(("total", sum(n_pages(c, d) for _p, _k, c, _done, d, _e in plan),
                sum(len(c) if c is not None else len(done) for _p, _k, c, done, _d, _e in plan)))
 
-        matcher = core.Matcher(ledger, register)
+        matcher = core.Matcher(ledger, register, ov=ov)
 
         def finish(idx, f):
             ov.apply_correction(f)
@@ -374,6 +378,7 @@ class App(tk.Tk):
         self.shown = None       # 目前預覽的頁 idx
         self.sel_field = None
         self.total = 0
+        self.file_pages = {}  # 這次掃描每個檔案的總頁數（標題「第 102 / 250 頁」）
         self.done_pages = 0
         self.t0 = None
         self.report = None
@@ -644,7 +649,7 @@ class App(tk.Tk):
         P = [pp["btns"] for pp in self.panels]
         f_forms = self._folder_chip(self.panels[0]["info"], "需求單掃描", self.var_forms)
         f_reg = self._folder_chip(self.panels[0]["info"], "清冊", self.var_register)
-        led = [self._folder_chip(self.panels[k]["info"], "減損單", self.var_ledger) for k in (2, 3)]
+        led = [self._folder_chip(self.panels[k]["info"], "減損單", self.var_ledger) for k in (3, 4)]
         self.lbl_forms_n, self.lbl_register_n, self.lbl_ledger_n = f_forms, f_reg, _Multi(*led)  # 起步卡建好後也會更新那邊
         self.btn_round1 = ttk.Button(P[0], text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
         self.btn_round1.pack(side="right", padx=(8, 0))
@@ -653,18 +658,17 @@ class App(tk.Tk):
         self.btn_paste.pack(side="right", padx=(8, 0))
         self.btn_copy = ttk.Button(P[1], text="複製登錄清單", style="Accent.TButton", command=self.copy_reg_list)
         self.btn_copy.pack(side="right", padx=(8, 0))
-        # 有無法登錄的頁才出現（放在②的狀態旁邊）
-        self.lnk_lookup = tk.Label(self.panels[1]["info"], text="查當時單號…", fg=ACCENT, bg=SURFACE, cursor="hand2",
-                                   font=(UI_FONT, 10, "underline"))
-        self.lnk_lookup.bind("<Button-1>", lambda e: self.lookup_docs())
-        Tooltip(self.lnk_lookup, "無法登錄的品項多半以前報廢過：複製編號、分號清單，\n"
+        # ③ 查當時單號：無法登錄（減損中）和已減損的頁
+        self.btn_lookup = ttk.Button(P[2], text="複製查詢清單…", style="Accent.TButton", command=self.lookup_docs)
+        self.btn_lookup.pack(side="right", padx=(8, 0))
+        Tooltip(self.btn_lookup, "複製無法登錄、已減損品項的編號、分號，\n"
                                  "用書籤到異動單列表頁查當時的減損單號，查完貼回來，寫進報表")
-        self.btn_open_ledger = ttk.Button(P[2], text="開啟減損單資料夾", style="Accent.TButton",
+        self.btn_open_ledger = ttk.Button(P[3], text="開啟減損單資料夾", style="Accent.TButton",
                                           command=lambda: self._open_folder(self.var_ledger))
         self.btn_open_ledger.pack(side="right", padx=(8, 0))
-        self.btn_round2 = ttk.Button(P[3], text="▶ 開始比對", style="Accent.TButton", command=lambda: self.start(False))
+        self.btn_round2 = ttk.Button(P[4], text="▶ 開始比對", style="Accent.TButton", command=lambda: self.start(False))
         self.btn_round2.pack(side="right", padx=(8, 0))
-        self.btn_review2 = ttk.Button(P[3], text="開始審核", style="Accent.TButton", command=self.enter_review)
+        self.btn_review2 = ttk.Button(P[4], text="開始審核", style="Accent.TButton", command=self.enter_review)
         self._view, self._auto_cur = 0, None
 
         # 結果列：統計（點了篩選）、進度（辨識中才有進度條、停止）、報表。審核模式用步驟面板的「開始審核」進入
@@ -677,10 +681,10 @@ class App(tk.Tk):
         # 排版優先順序：統計數字 → 按鈕 → 進度文字 → 進度條（視窗窄時後面的先被壓縮）
         self.lbl_round = tk.Label(line, text="", font=(UI_FONT, 10, "bold"), fg=TEXT2)
         self.lbl_round.pack(side="left", padx=(0, 8))
-        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：需求單和減損單、清冊比對")
+        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：減損單和已登錄的品項比對（名稱、單價、日期和清冊比，次要）")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
-        for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, NOTREG, EXCLUDED):
+        for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, EXCLUDED):
             c = ttk.Label(line, text="", style=self._chip_style[key][0], cursor="hand2")
             c.pack(side="left", padx=(0, 6))
             c.bind("<Button-1>", lambda e, k=key: self.set_filter(k))
@@ -742,7 +746,7 @@ class App(tk.Tk):
         self.tree.bind("<Button-3>", self._page_menu)
         self.tree.bind("<Control-a>", self._select_all_pages)
         self.tree.bind("<Control-A>", self._select_all_pages)
-        for k in (*core.STATUSES, NOTREG, "running"):
+        for k in (*core.STATUSES, NOTREG, REDUCED, "running"):
             self.tree.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG.get(k, TEXT2))
         self.tree.tag_configure(EXCLUDED, background=BG[EXCLUDED], foreground=FG[EXCLUDED],
                                 font=(UI_FONT, 10, "overstrike"))  # 劃除線
@@ -780,19 +784,20 @@ class App(tk.Tk):
         b_op = ttk.Button(bar, text="展開", style="Act.TButton", command=lambda: self._open_notreg_groups(True))
         b_op.pack(side="right")
         Tooltip(b_op, "全部展開：看每張單有哪幾頁")
-        self.lbl_nr = ttk.Label(bar, text="", style="Sub.TLabel")
-        self.lbl_nr.pack(side="left", padx=(4, 0))
+        self.lbl_nr = ttk.Label(f4, text="", style="Sub.TLabel")  # 自己一行：按鈕多時才不會被擠掉
+        self.lbl_nr.pack(fill="x", padx=(4, 0), pady=(0, 3), after=bar)
         nr = ttk.Frame(f4)
         nr.pack(fill="both", expand=True)
-        self.tree_nr = ttk.Treeview(nr, columns=("name", "date", "n", "items", "note"), show="tree headings", selectmode="extended")
-        self.tree_nr.heading("#0", text="當時減損單號", anchor="w")
-        self.tree_nr.column("#0", width=170, stretch=False)
-        for cid, text, w, st in (("name", "案名", 190, False), ("date", "入帳日期", 118, False), ("n", "頁", 70, False),
-                                 ("items", "編號 分號", 220, True), ("note", "備註", 150, False)):
-            self.tree_nr.heading(cid, text=text, anchor="w")
-            self.tree_nr.column(cid, width=w, anchor="w", stretch=st)
-        self.tree_nr.tag_configure("group", font=(UI_FONT, 10, "bold"), background=FILL)
+        # 不用表格：每張減損單一張「卡片」垂直排（單號、案名在上，下面每頁一行），窄的時候案名自動換行
+        self.tree_nr = ttk.Treeview(nr, columns=(), show="tree", selectmode="extended")
+        self.tree_nr.column("#0", width=300, stretch=True)
+        self.tree_nr.tag_configure("group", font=(UI_FONT, 10, "bold"), background=FILL, foreground=TEXT)
+        self.tree_nr.tag_configure("name", background=FILL, foreground=TEXT2)
         self.tree_nr.tag_configure("pending", foreground=TEXT2)
+        self.tree_nr.tag_configure("spacer", background=SURFACE)
+        self.tree_nr.tag_configure("reduced", foreground=FG[REDUCED])
+        self._nr_w = 0
+        self.tree_nr.bind("<Configure>", self._on_nr_resize, add="+")
         sbn = ttk.Scrollbar(nr, orient="vertical", command=self.tree_nr.yview)
         self.tree_nr.configure(yscrollcommand=sbn.set)
         sbn.pack(side="right", fill="y")
@@ -1244,7 +1249,7 @@ class App(tk.Tk):
         self.lbl_rv_key.configure(text=f.key if f.ok and f.key else "（沒讀到編號）", font=("Consolas", 18, "bold"))
         self.lbl_rv_badge.configure(text=sym(res), bg=BG[res], fg=FG[res])
         name = f.values.get("名稱", "") if f.ok else ""
-        where = f"{f.file}　第 {f.page} 頁" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
+        where = f"{f.file}　{self._page_label(f.file, f.page)}" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
         if item:
             where += f"\n↔ 減損單第 {item.page} 頁"
         self.lbl_rv_where.configure(text=where)
@@ -1259,10 +1264,11 @@ class App(tk.Tk):
             box = tk.Frame(self.rv_issues, bg=BG[r], padx=12, pady=8)
             box.pack(fill="x", pady=(0, 6))
             tk.Label(box, text=f"{fname}　{sym(r)}", bg=BG[r], fg=FG[r], font=(UI_FONT, 10, "bold"), anchor="w").pack(anchor="w")
-            vals = [f"需求單　{fv or '—'}"]
-            if not self.first_round:
-                vals.append(f"減損單　{'—' if lv is None else lv}")
-            vals.append(f"清冊　　{'—' if rv is None else rv}")
+            if self.first_round:
+                vals = [f"需求單　{fv or '—'}", f"清冊　　{'—' if rv is None else rv}"]
+            else:
+                vals = ([f"已登錄　{fv}"] if fv else []) + [f"減損單　{'—' if lv is None else lv}",
+                                                          f"清冊　　{'—' if rv is None else rv}"]
             tk.Label(box, text="\n".join(vals), bg=BG[r], font=("Consolas", 10), anchor="w", justify="left",
                      wraplength=wrap).pack(anchor="w")
             if why:
@@ -1441,6 +1447,34 @@ class App(tk.Tk):
         # 回到程式時檢查清冊有沒有換（只比對修改時間、大小，很快）
         if event.widget is self and not self._running():
             self._refresh_counts_of_inputs()  # 也會檢查清冊（_preload_register）
+            if not getattr(self, "_clip_job", None):
+                self._clip_job = self.after(200, self._check_clip_results)
+
+    def _check_clip_results(self):
+        """從書籤按「複製結果」後切回程式：剪貼簿是書籤的結果就問要不要匯入（同一份只問一次）。"""
+        self._clip_job = None
+        if not self.final or self._running() or any(
+                isinstance(w, tk.Toplevel) and w.winfo_viewable() for w in self.winfo_children()):
+            return  # 還沒檢查完、或已經開著視窗（貼上登錄結果的視窗自己會貼）
+        try:
+            clip = self.clipboard_get()
+        except tk.TclError:
+            return
+        lookup = core.LOOKUP_RESULT_HEADER in clip
+        if not lookup and core.RESULT_HEADER not in clip:
+            return
+        sig = hash(clip)
+        if sig == getattr(self, "_clip_seen", None):
+            return
+        self._clip_seen = sig
+        n = sum(1 for ln in clip.splitlines() if ln.strip() and not ln.startswith("#"))
+        what = "查當時單號的結果" if lookup else "登錄結果"
+        if not messagebox.askyesno("偵測到書籤的結果", f"剪貼簿裡有書籤剛複製的{what}（{n} 筆）。\n\n要匯入嗎？"):
+            return
+        if lookup:
+            self._import_lookup(clip, self)
+        else:
+            self._import_reg_text(clip, self)
 
     # ---------- 步驟
     def _pending(self):
@@ -1455,14 +1489,18 @@ class App(tk.Tk):
         active = sum(1 for r in effs if r[2] not in SKIPPED)
         pending = sum(1 for r in effs if r[2] in (DIFF, CHECK))
         notreg = sum(1 for r in effs if r[2] == NOTREG)
-        done_txt = (f"完成：{active} 頁" if pending else f"完成：{active} 頁都沒問題 ✓") + \
-            (f"（另有無法登錄 {notreg} 頁）" if notreg else "")
+        reduced = sum(1 for r in effs if r[2] == REDUCED)
+        extra = "、".join(t for t in (f"無法登錄 {notreg} 頁" if notreg else "", f"已減損 {reduced} 頁" if reduced else "") if t)
+        done_txt = (f"完成：{active} 頁" if pending else f"完成：{active} 頁都沒問題 ✓") + (f"（另有{extra}）" if extra else "")
 
         # 每一步的狀態文字：st 放在步驟面板，sub 是步驟條上的短字
-        st = ["", "", "", ""]
+        st = [""] * len(STEPS)
         sub = [s[1] for s in STEPS]
+        # ③ 查當時單號：無法登錄、已減損的頁，還沒查的頁數
+        look = [r[0] for r in effs if r[2] in (NOTREG, REDUCED) and r[0].ok]
+        n_wait = sum(1 for f in look if not any(self.ov.notreg_doc(f)[k] for k in (0, 3)))
         if running:
-            k = 0 if self.first_round else 3
+            k = 0 if self.first_round else 4
             st[k], sub[k] = "進行中…", "進行中…"
         if have and self.first_round:
             st[0] = done_txt
@@ -1475,25 +1513,32 @@ class App(tk.Tk):
         elif not running and not have:
             st[0] = "需要：需求單掃描、清冊" if not n_reg else ""
             st[1] = "先完成第一輪檢查"
-        st[2] = "" if n_ledger else "資料夾內還沒有減損單"
-        sub[2] = f"減損單 {n_ledger} 個 PDF" if n_ledger else "還沒有減損單"
+        if have and look:
+            st[2] = f"要查 {len(look)} 頁（{extra}）：" + (f"還沒查 {n_wait} 頁" if n_wait else "都查過了 ✓")
+            sub[2] = f"還沒查 {n_wait} 頁" if n_wait else "完成 ✓"
+        elif have:
+            st[2], sub[2] = "沒有要查的頁 ✓", "不用查"
+        st[3] = "" if n_ledger else "資料夾內還沒有減損單"
+        sub[3] = f"減損單 {n_ledger} 個 PDF" if n_ledger else "還沒有減損單"
         if have and not self.first_round:
-            st[3] = done_txt
-            sub[3] = "要審核" if pending else "完成 ✓"
+            st[4] = done_txt
+            sub[4] = "要審核" if pending else "完成 ✓"
 
         # 目前該做哪一步（藍色圓圈）
         if running:
-            cur = 0 if self.first_round else 3
+            cur = 0 if self.first_round else 4
         elif not have:
             cur = 0
         elif not self.first_round:
-            cur = 3
+            cur = 4
         elif pending:
             cur = 0
         elif not self.copied:
             cur = 1
+        elif n_wait:
+            cur = 2
         else:
-            cur = 3 if n_ledger else 2
+            cur = 4 if n_ledger else 3
         if cur != self._auto_cur:  # 該做的步驟變了：面板跟著切過去
             self._auto_cur = cur
             self._view = cur
@@ -1533,15 +1578,18 @@ class App(tk.Tk):
         # 這一步做完了：「下一步」變成藍色主按鈕（這一步原本的主按鈕變次要）
         done = [have and self.first_round and not pending and not running,
                 have and self.first_round and self.copied and not running,
+                have and not n_wait and not running,
                 bool(n_ledger) and have and not running, False]
         for i, p in enumerate(self.panels):
             if p["next"] is not None:
                 self._btn_style(p["next"], "Accent.TButton" if done[i] else "Link.TButton")
         self._btn_style(self.btn_copy, "TButton" if done[1] else "Accent.TButton")
-        self._btn_style(self.btn_open_ledger, "TButton" if done[2] else "Accent.TButton")
-        # 減損單的兩個分頁：只在第 3、4 步（下載減損單、第二輪比對）顯示
+        self._btn_style(self.btn_open_ledger, "TButton" if done[3] else "Accent.TButton")
+        self._btn_style(self.btn_lookup, "TButton" if done[2] else "Accent.TButton")
+        self.btn_lookup.configure(state="normal" if have and look and not running else "disabled")
+        # 減損單的兩個分頁：只在第 4、5 步（下載減損單、第二輪比對）顯示
         if hasattr(self, "_ledger_tabs"):
-            want = self._view in (2, 3) or (have and not self.first_round)
+            want = self._view in (3, 4) or (have and not self.first_round)
             for t in self._ledger_tabs:
                 if want:
                     self.nb.add(t)
@@ -1549,11 +1597,6 @@ class App(tk.Tk):
                     self.nb.hide(t)
         if hasattr(self, "start_card"):
             self._show_start_card(not running and not have and not self.results and not self.raw_pages and self._view == 0)
-        if have and not running and notreg:
-            if not self.lnk_lookup.winfo_manager():
-                self.lnk_lookup.pack(side="left", padx=(0, 22), after=self.panels[1]["status"])
-        elif self.lnk_lookup.winfo_manager():
-            self.lnk_lookup.pack_forget()
 
     # ---------- 結果（套用人工確認後）
     def _eff(self, idx):
@@ -1573,7 +1616,11 @@ class App(tk.Tk):
         reg = self.ov.is_registered(f) and res != EXCLUDED
         if reg:
             note = "【已登錄】" + note
-        resx = (f"{box} " if box else "　 ") + sym(res) + ("・已登錄" if reg else "")
+        # 第二輪：第一輪按過「整頁無異常」的頁，註明已人工檢查
+        checked = not self.first_round and res not in SKIPPED and res != CONFIRMED and self.ov.was_checked(f)
+        if checked:
+            note = "【第一輪已人工檢查】" + note
+        resx = (f"{box} " if box else "　 ") + sym(res) + ("・已登錄" if reg else "") + ("・已人工檢查" if checked else "")
         self.tree.item(str(idx), values=(box, f"第{f.page}頁", f.key if f.ok else "", res, note, resx), tags=(res,))
 
     def _update_chips(self):
@@ -1631,6 +1678,8 @@ class App(tk.Tk):
         # 第一輪沒有減損單：不顯示減損單欄位與分頁
         self.tree_f["displaycolumns"] = [c for c in ("field", "form", "ledger", "reg", "res", "why")
                                          if not (first_round and c == "ledger")]
+        # 第二輪不再比需求單上寫的內容：第一欄改成「已登錄」（只有編號、分號有值）
+        self.tree_f.heading("form", text="需求單（辨識）" if first_round else "已登錄")
         state = "disabled" if first_round else "normal"
         self.nb.tab(1, text="減損單未對應", state=state)
         self.nb.tab(2, text="減損單自我檢查", state=state)
@@ -1801,42 +1850,53 @@ class App(tk.Tk):
 
         def do_import():
             text = box.get("1.0", "end")
+            try:
+                self._clip_seen = hash(self.clipboard_get())  # 切回程式時不用再問一次
+            except tk.TclError:
+                pass
             if core.LOOKUP_RESULT_HEADER in text:  # 貼的是「查當時單號」的結果：照樣收
                 if self._import_lookup(text, dlg):
                     dlg.destroy()
                 return
-            results = core.parse_reg_results(text)
-            failed = [r for r in results if r[2]]
-            unsure = [r for r in results if r[2] == core.UNSURE]
-            if not results:
-                messagebox.showwarning("讀不到內容", "沒有讀到「編號 分號」，請確認貼上的內容。", parent=dlg)
-                return
-            n = core.apply_reg_results(self._forms(), results, self.ov)
-            dlg.destroy()
-            self._rematch()
-            ok_n = len(results) - len(failed)
-            msg = f"共 {len(results)} 筆。"
-            if ok_n:
-                msg += f"\n成功 {ok_n} 筆，記成「已登錄」{n['registered']} 頁（之後複製登錄清單不會再列入）。"
-            if failed:
-                msg += f"\n登錄失敗 {len(failed)} 筆，已把 {n['marked']} 頁標成「無法登錄」。"
-            missing = n["missing"]
-            if n["ignored"]:
-                msg += (f"\n\n有 {n['ignored']} 頁是之前已經登錄成功的，這次失敗是因為系統裡已經建立了，"
-                        "所以沒有標成「無法登錄」。")
-            if n["cleared"]:
-                msg += f"\n\n有 {n['cleared']} 頁原本標成「無法登錄」，這次登錄成功，已取消無法登錄。"
-            if unsure:
-                msg += (f"\n\n其中 {len(unsure)} 筆是書籤勾不上、跳過的（可能已經處理過），也標成了「無法登錄」。\n"
-                        "請到系統搜尋確認；已經處理過的，選取該頁按「⊘ 抽除此頁」移除。")
-            if missing:
-                msg += f"\n\n有 {missing} 筆在需求單中找不到對應的頁面（編號、分號可能不同），請自己檢查。"
-            messagebox.showinfo("已匯入登錄結果", msg)
+            self._import_reg_text(text, dlg, close=dlg.destroy)
 
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(10, 0))
         ttk.Button(b, text="取消", command=dlg.destroy).pack(side="right")
         ttk.Button(b, text="匯入", style="Accent.TButton", command=do_import).pack(side="right", padx=4)
+
+    def _import_reg_text(self, text, parent, close=None):
+        """匯入書籤的登錄結果（close：讀到內容後先關掉貼上視窗）。成功回傳 True。"""
+        results = core.parse_reg_results(text)
+        failed = [r for r in results if r[2]]
+        unsure = [r for r in results if r[2] == core.UNSURE]
+        if not results:
+            messagebox.showwarning("讀不到內容", "沒有讀到「編號 分號」，請確認貼上的內容。", parent=parent)
+            return False
+        n = core.apply_reg_results(self._forms(), results, self.ov)
+        if close is not None:
+            close()
+        self._rematch()
+        ok_n = len(results) - len(failed)
+        msg = f"共 {len(results)} 筆。"
+        if ok_n:
+            msg += f"\n成功 {ok_n} 筆，記成「已登錄」{n['registered']} 頁（之後複製登錄清單不會再列入）。"
+        if failed:
+            msg += f"\n登錄失敗 {len(failed)} 筆，已把 {n['marked']} 頁標成「無法登錄」。"
+        missing = n["missing"]
+        if n["ignored"]:
+            msg += (f"\n\n有 {n['ignored']} 頁是之前已經登錄成功的，這次失敗是因為系統裡已經建立了，"
+                    "所以沒有標成「無法登錄」。")
+        if n["cleared"]:
+            msg += f"\n\n有 {n['cleared']} 頁原本標成「無法登錄」，這次登錄成功，已取消無法登錄。"
+        if unsure:
+            msg += (f"\n\n其中 {len(unsure)} 筆是書籤勾不上、跳過的（可能已經處理過），也標成了「無法登錄」。\n"
+                    "請到系統搜尋確認；已經處理過的，選取該頁按「⊘ 抽除此頁」移除。")
+        if missing:
+            msg += f"\n\n有 {missing} 筆在需求單中找不到對應的頁面（編號、分號可能不同），請自己檢查。"
+        messagebox.showinfo("已匯入登錄結果", msg)
+
+        return True
 
     # ---------- 無法登錄品項：查當時的減損單號
     def lookup_docs(self):
@@ -1845,14 +1905,14 @@ class App(tk.Tk):
             return
         text, pages, n = core.lookup_list([r for r, _ in self._all_eff()])
         if not n:
-            messagebox.showinfo("沒有無法登錄的頁", "目前沒有標成「無法登錄」的需求單。")
+            messagebox.showinfo("沒有要查的頁", "目前沒有「無法登錄」或「已減損」的需求單。")
             return
         self.clipboard_clear()
         self.clipboard_append(text)
         dlg = self._dialog("查當時單號")
         frm = ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
-        ttk.Label(frm, text=f"已複製 {n} 筆（無法登錄 {pages} 頁）的編號、分號到剪貼簿",
+        ttk.Label(frm, text=f"已複製 {n} 筆（無法登錄、已減損共 {pages} 頁）的編號、分號到剪貼簿",
                   font=(UI_FONT, 11, "bold")).pack(anchor="w")
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "1. 到財產系統「物品管理」的異動單列表頁，切到「入帳/取消入帳」分頁。\n"
@@ -1893,8 +1953,10 @@ class App(tk.Tk):
         if not results:
             messagebox.showwarning("讀不到內容", "沒有讀到「編號 分號 單號」，請確認貼上的是書籤「複製結果」的內容。", parent=parent)
             return False
-        found, empty, missing = core.apply_lookup_results(self._forms(), results, self.ov)
+        reduced = [r[0] for r, _ in self._all_eff() if r[2] == REDUCED]
+        found, empty, missing = core.apply_lookup_results(self._forms(), results, self.ov, reduced)
         self._refresh_notreg_tab()
+        self._update_cards()
         self._mark_dirty()
         msg = f"共 {len(results)} 筆：{found} 頁查到單號"
         if empty:
@@ -2206,8 +2268,10 @@ class App(tk.Tk):
         for iid in tv.selection():
             if iid.startswith("p:"):
                 idxs.add(int(iid[2:]))
-            else:
-                idxs.update(int(c[2:]) for c in tv.get_children(iid))
+            elif iid.startswith("n:"):  # 點到案名那幾行＝選那張單
+                idxs.update(int(c[2:]) for c in tv.get_children(tv.parent(iid)) if c.startswith("p:"))
+            elif iid.startswith("g:"):
+                idxs.update(int(c[2:]) for c in tv.get_children(iid) if c.startswith("p:"))
         idxs = sorted(i for i in idxs if i in self.results and self.results[i][0][2] != EXCLUDED)
         if not idxs:
             messagebox.showinfo("沒有選取", "請先在表格中選取要抽除的頁或單號（可用 Ctrl、Shift 多選）。")
@@ -2352,12 +2416,22 @@ class App(tk.Tk):
         for idx in sorted(self.results):
             row, _ = self._eff(idx)
             f, _item, res, _note = row
-            if res != NOTREG:
+            if res not in (NOTREG, REDUCED):
                 continue
             no, name, date, note = self.ov.notreg_doc(f)
             k = (0, no, name) if no else (1, "", "") if note else (2, "", "")
             groups.setdefault(k, []).append((idx, f, date, note))
         return [(k, k[1], k[2], groups[k]) for k in sorted(groups)]
+
+    def _page_label(self, file, page):
+        """「第 102 / 250 頁」：後面是這次掃描這個檔案的總頁數（還不知道時只寫第幾頁）。"""
+        n = (getattr(self, "file_pages", None) or {}).get(file)
+        return f"第 {page} / {n} 頁" if n else f"第 {page} 頁"
+
+    def _on_nr_resize(self, e):
+        if abs(e.width - self._nr_w) > 12:
+            self._nr_w = e.width
+            self.after_idle(self._refresh_notreg_tab)
 
     def _refresh_notreg_tab(self):
         tv = self.tree_nr
@@ -2366,27 +2440,41 @@ class App(tk.Tk):
             return
         groups = self._notreg_groups()
         pages = sum(len(g[3]) for g in groups)
-        self.nb.tab(3, text=f"無法登錄（{pages}）" if pages else "無法登錄")
+        n_red = sum(1 for g in groups for it in g[3] if self.results[it[0]][0][2] == REDUCED)
+        title = "無法登錄／已減損" if n_red else "無法登錄"
+        self.nb.tab(3, text=f"{title}（{pages}）" if pages else "無法登錄")
         n_doc = sum(1 for g in groups if g[0][0] == 0)
         n_wait = sum(len(g[3]) for g in groups if g[0][0] == 2)
-        self.lbl_nr.configure(text=(f"{pages} 頁，分屬 {n_doc} 張單" + (f"；{n_wait} 頁還沒查單號（用「② 查當時單號…」）" if n_wait else ""))
-                              if pages else "沒有無法登錄的頁。")
-        for k, no, name, items in groups:
+        self.lbl_nr.configure(text=(f"{pages} 頁，分屬 {n_doc} 張單" + (f"；{n_wait} 頁還沒查（第 3 步）" if n_wait else ""))
+                              if pages else "沒有無法登錄、已減損的頁。")
+        font = tk.font.Font(font=(UI_FONT, 10))
+        width = max(160, (tv.winfo_width() if tv.winfo_width() > 50 else 300) - 46)
+        for n_g, (k, no, name, items) in enumerate(groups):
             gid = f"g:{k}"
-            subs = {}
-            for _idx, f, _d, _n in items:
-                if f.ok:
-                    subs.setdefault(core.norm_code(f.values.get("編號")), []).append(core._sub(f.values.get("分號")))
-            summary = "；".join(f"{i} {core._ranges(s)}" for i, s in sorted(subs.items()))
-            dates = "、".join(dict.fromkeys(d for _i, _f, d, _n in items if d))
-            notes = "、".join(dict.fromkeys(n for _i, _f, _d, n in items if n))
-            label = no if k[0] == 0 else "（查不到單號）" if k[0] == 1 else "（還沒查）"
+            if n_g:  # 卡片之間的空白
+                tv.insert("", "end", iid=f"s:{k}", text="", tags=("spacer",))
+            label = (f"減損單號 {no}" if k[0] == 0 else "查不到單號" if k[0] == 1 else "還沒查單號（第 3 步）") + \
+                f"　（{len(items)} 頁）"
             tv.insert("", "end", iid=gid, text=label, open=gid not in self._nr_closed,
-                      values=(name, dates, f"{len(items)} 頁", summary, notes), tags=("group",) + (("pending",) if k[0] else ()))
-            for idx, f, d, n in items:  # 好幾個掃描檔時才寫檔名
-                page = f"{f.file} 第{f.page}頁" if self.multi_files else f"第{f.page}頁"
-                tv.insert(gid, "end", iid=f"p:{idx}", text="",
-                          values=("", d if d != dates else "", page, f.key if f.ok else "", n if n != notes else ""))
+                      tags=("group",) + (("pending",) if k[0] else ()))
+            dates = "、".join(dict.fromkeys(d for _i, _f, d, _n in items if d))
+            head = [f"案名：{name}"] if name else []
+            if dates:
+                head.append(f"入帳日期：{dates}")
+            j = 0
+            for line in head:  # 案名太長：照寬度換成好幾行
+                for part in self._clip(line, font, width, lines=4).split("\n"):
+                    tv.insert(gid, "end", iid=f"n:{k}:{j}", text=part, tags=("name",))
+                    j += 1
+            for idx, f, d, n in items:
+                res = self.results[idx][0][2]
+                page = self._page_label(f.file, f.page)
+                if self.multi_files:
+                    page = f"{f.file} {page}"
+                key = f"{core.norm_code(f.values.get('編號'))}　分號 {f.values.get('分號', '')}" if f.ok else "（沒讀到編號）"
+                extra = "　".join(t for t in ("⊖ 已減損" if res == REDUCED else "", n) if t)
+                tv.insert(gid, "end", iid=f"p:{idx}", text=f"　{page}　{key}" + (f"　{extra}" if extra else ""),
+                          tags=(("reduced",) if res == REDUCED else ()))
 
     def _on_select_notreg(self, _e=None):
         sel = self.tree_nr.selection()
@@ -2395,12 +2483,15 @@ class App(tk.Tk):
         iid = self.tree_nr.focus() if self.tree_nr.focus() in sel else sel[0]
         if iid.startswith("p:"):  # 點需求單頁：右邊顯示那一頁
             self._show(int(iid[2:]))
+        elif iid.startswith("s:"):  # 卡片之間的空白不能選
+            self.tree_nr.selection_remove(iid)
         else:  # 點單號：記住展開／收合
             self.after(10, self._remember_nr_open)
 
     def _remember_nr_open(self):
         for gid in self.tree_nr.get_children():
-            (self._nr_closed.discard if self.tree_nr.item(gid, "open") else self._nr_closed.add)(gid)
+            if gid.startswith("g:"):
+                (self._nr_closed.discard if self.tree_nr.item(gid, "open") else self._nr_closed.add)(gid)
 
     def _open_notreg_groups(self, on):
         for gid in self.tree_nr.get_children():
@@ -2544,6 +2635,8 @@ class App(tk.Tk):
                 parts.append(f"減損單 {ev[1]} 筆")
             parts.append(f"清冊 {ev[2]} 筆" if ev[2] is not None else "未提供清冊（入帳日期不比對）")
             self.lbl_prog.configure(text="、".join(parts))
+        elif kind == "file_pages":
+            self.file_pages = ev[1]
         elif kind == "total":
             self.total = ev[1]
             self.cached_pages = ev[2]
@@ -2659,7 +2752,7 @@ class App(tk.Tk):
         if idx in self.results:
             (f, item, res, note), det = self._eff(idx)
             ledger_txt = f"　↔　減損單第{item.page}頁" if item else ""
-            self.lbl_page.configure(text=f"{f.file} 第{f.page}頁　{sym(res)}{ledger_txt}", foreground=FG[res])
+            self.lbl_page.configure(text=f"{f.file} {self._page_label(f.file, f.page)}　{sym(res)}{ledger_txt}", foreground=FG[res])
             self.after_idle(self._fit_head)
             self._set_note(("【已登錄】" if self.ov.is_registered(f) and res != EXCLUDED else "") + (note or ""))
             # 有問題的欄位排前面（不一致 → 需確認 → 已確認／已修改 → 一致），同一類維持原本順序
@@ -2684,7 +2777,7 @@ class App(tk.Tk):
         elif idx in self.raw_pages:
             self._set_note("")
             name, pno, _ = self.raw_pages[idx]
-            self.lbl_page.configure(text=f"{name} 第{pno}頁　辨識中…", foreground=ACCENT)
+            self.lbl_page.configure(text=f"{name} {self._page_label(name, pno)}　辨識中…", foreground=ACCENT)
         self._page_spinner(idx in self.raw_pages)
         self._update_action_buttons()
         self._update_crop()
@@ -2705,7 +2798,7 @@ class App(tk.Tk):
         if head is None:
             return
         used = sum(w.winfo_reqwidth() + 12 for w in head.pack_slaves() if w is not self.legend)
-        fits = used + self.legend.winfo_reqwidth() + 10 <= head.winfo_width()
+        fits = used + self.legend.winfo_reqwidth() + 40 <= head.winfo_width()
         on = self._legend_want and fits
         if on and not self.legend.winfo_manager():
             self.legend.pack(side="right", padx=(0, 10), after=self.lbl_zoom)
@@ -2818,8 +2911,9 @@ class App(tk.Tk):
         font_tag, font_banner = _font(max(9, round(20 * z))), _font(max(12, round(40 * z)))
         if page_res in SKIPPED:  # 已抽除／無法登錄：整頁變淡、蓋上字樣，不畫欄位框
             boxes = {}
-            banner = ("已抽除（不列入比對）", (120, 120, 120, 220)) if page_res == EXCLUDED else \
-                ("系統無法登錄（不列入比對）", (91, 74, 138, 220))
+            banner = {EXCLUDED: ("已抽除（不列入比對）", (120, 120, 120, 220)),
+                      REDUCED: ("清冊：已減損（不用登錄系統）", (44, 102, 112, 220))}.get(
+                page_res, ("系統無法登錄（不列入比對）", (91, 74, 138, 220)))
             d.rectangle([0, 0, *base.size], fill=(255, 255, 255, 150))
             d.rectangle([0, 0, base.size[0], px(70)], fill=banner[1])
             d.text((px(20), px(12)), banner[0], fill=(255, 255, 255, 255), font=font_banner)
@@ -3213,19 +3307,21 @@ class App(tk.Tk):
         w, h = self.winfo_width(), self.winfo_height()
         if w < 200:
             return
-        size = ("xs" if w < 1060 else "s" if w < 1280 else "m", h < 800)
+        size = ("xs" if w < 1060 else "s" if w < 1280 else "m", h < 800, w >= 1500)
         if size == self._size:
             self._wrap_desc(w)
             return
         self._size = size
-        narrow, short = size
+        narrow, short, wide = size
         show = lambda wd, on, **kw: (wd.pack(**kw) if on and not wd.winfo_manager() else
                                      wd.pack_forget() if not on and wd.winfo_manager() else None)
-        show(self.lbl_app, narrow == "m", side="left", padx=(0, 28), before=self.step_bar)
+        # 五個步驟：夠寬才顯示程式名稱，步驟之間的線依寬度縮短
+        show(self.lbl_app, wide, side="left", padx=(0, 28), before=self.step_bar)
         for s in self.steps:
             show(s["sub"], narrow != "xs", anchor="w")
         for c in self.step_lines:
-            c.configure(width=32 if narrow == "m" else 14)
+            c.configure(width=32 if wide else 16 if narrow == "m" else 8)
+            c.pack_configure(padx=10 if narrow == "m" else 6)
         for p in self.panels:
             show(p["desc"], not short, anchor="w", before=p["info"])
             p["frame"].configure(pady=8 if short else 12)
@@ -3426,10 +3522,10 @@ class App(tk.Tk):
         self.cmp_rows.configure(bg=bg)
         self.lbl_cmp_head.configure(text=self._clip(f"{fname}　{sym(r)}", self.lbl_cmp_head.cget("font"), tw),
                                     bg=bg, fg=FG.get(r, TEXT))
-        rows = [("需求單（辨識）", fv)]
-        if not self.first_round:
-            rows.append(("減損單", lv))
-        rows.append(("清冊", rv))
+        if self.first_round:
+            rows = [("需求單（辨識）", fv), ("清冊", rv)]
+        else:  # 第二輪：減損單 ↔ 已登錄（編號、分號）、減損單 ↔ 清冊（其他欄位，次要）
+            rows = ([("已登錄", fv)] if fv else []) + [("減損單", lv), ("清冊", rv)]
         lab_f = tk.font.Font(font=self._cmp_cells[0][0].cget("font"))
         lw = max(lab_f.measure(t) for t, _ in rows) + 12 + 4  # 左欄寬度取最寬的標題
         for k, (lab, val) in enumerate(self._cmp_cells):
@@ -3612,8 +3708,13 @@ class App(tk.Tk):
         nxt = [i for i in listed if i > cur] if step > 0 else [i for i in reversed(listed) if i < cur]
         target = nxt[0] if nxt else (listed[0] if step > 0 else listed[-1])
         self._jump(target)
-        n = listed.index(target) + 1
-        self.lbl_prog.configure(text=f"待處理第 {n} / {len(listed)} 筆（F3 下一筆、Shift+F3 上一筆）")
+        # 總數固定是這次結果裡出現過的待處理頁數（修好一筆不會讓總數變少），另外寫剩幾筆
+        probs = sorted(i for i in (self._problem_pages | set(pend)) if i in self.results)
+        if self._filtering() and len(listed) < len(pend):
+            text = f"篩選中：待處理第 {listed.index(target) + 1} / {len(listed)} 筆"
+        else:
+            text = f"待處理第 {probs.index(target) + 1} / {len(probs)} 筆，剩 {len(pend)} 筆"
+        self.lbl_prog.configure(text=text + "（F3 下一筆、Shift+F3 上一筆）")
 
 
 def main():

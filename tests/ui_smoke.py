@@ -108,7 +108,7 @@ def make_data():
         if i == 15:
             vals["名稱"] = "印表機"
         if i == 9:
-            status = "減損"
+            status = "報廢中"  # 不是已減損：仍是要審核的不一致頁
         if i == 18:
             rv["廠牌"] = "EPSON"
         if i == 12:  # 很多欄位都不一樣：測試審核面板捲動
@@ -212,6 +212,7 @@ class Smoke:
     def feed(self, forms, register):
         a = self.app
         a.first_round = True
+        a.file_pages = {forms[0].file: len(forms)}  # 標題「第 N / 22 頁」
         a.lbl_round.configure(text="第一輪檢查")
         a.tree_f["displaycolumns"] = ["field", "form", "reg", "res", "why"]
         rows, det = core.match(forms, None, a.ov, register)

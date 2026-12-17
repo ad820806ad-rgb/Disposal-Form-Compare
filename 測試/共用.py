@@ -409,11 +409,11 @@ class UI:
         self.pump(200)
 
     def lookup_import(self, text):
-        """② 查當時單號…：按連結 → 把書籤查回來的結果貼進下面的框（Ctrl+V）→ 按「匯入」。"""
+        """③ 查當時單號：按「複製查詢清單…」→ 把書籤查回來的結果貼進下面的框（Ctrl+V）→ 按「匯入」。"""
         a = self.app
-        self.step(1)
+        self.step(2)
         n = len(self.dialogs())
-        self.click(a.lnk_lookup)
+        self.click(a.btn_lookup)
         dlg = self.wait_dialog(n)
         a.clipboard_clear()
         a.clipboard_append(text)

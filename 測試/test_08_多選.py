@@ -13,7 +13,7 @@ def counting_save(self):
 
 
 core.Overrides.save = counting_save
-u = UI("08_多選")
+u = UI("08_多選", register_override={"999": {"資料狀態": "報廢中"}})  # 第3頁仍是不一致
 app = u.app
 
 
@@ -72,7 +72,7 @@ def r1(u):
     u.lookup_import("#PTOOL減損單號結果\n123456789\t123\tA1130001\t113/05/02\t\t113年度第一批報廢\n")
     tv = app.tree_nr
     g = tv.get_children()[0]
-    eq(tv.item(g, "text"), "A1130001", "第一組是 A1130001")
+    eq(tv.item(g, "text"), "減損單號 A1130001　（2 頁）", "第一張卡片是 A1130001")
     u.tab(3)
     u.click_row(tv, g, "#0")
     u.click(u.button(app.nb, "⊘ 抽除選取的頁"))

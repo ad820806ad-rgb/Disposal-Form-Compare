@@ -11,22 +11,32 @@ tv = app.tree_nr
 
 
 def groups():
-    return [(tv.item(g, "text"), tv.item(g, "values")[0], [tv.item(c, "values")[2] for c in tv.get_children(g)])
-            for g in tv.get_children()]
+    """每張單的卡片：(標題, 案名那一行, [每頁的「第 N / 總 頁」])。"""
+    out = []
+    for g in tv.get_children():
+        if not g.startswith("g:"):
+            continue  # 卡片之間的空白
+        kids = tv.get_children(g)
+        names = [tv.item(c, "text") for c in kids if c.startswith("n:") and tv.item(c, "text").startswith("案名")]
+        pages = [tv.item(c, "text").split("　")[1] for c in kids if c.startswith("p:")]
+        out.append((tv.item(g, "text"), names[0] if names else "", pages))
+    return out
 
 
 def r1(u):
     section("查當時單號…")
-    check(not app.lnk_lookup.winfo_ismapped(), "沒有無法登錄時不顯示「查當時單號…」")
+    u.step(2)
+    check(str(app.btn_lookup.cget("state")) == "normal", "③ 有已減損的頁（第3頁）：可以查")
+    has(u.card(2), "已減損 1 頁", "③ 卡片寫要查的頁")
     for i in (0, 1, 2):
         u.select(i)
         u.click(app.btn_notreg)
-    check(app.lnk_lookup.winfo_ismapped(), "有無法登錄後顯示")
+    has(u.card(2), "還沒查 3 頁", "③ 卡片：還沒查 3 頁")
     eq(app.nb.tab(3, "text"), "無法登錄（3）", "分頁標題顯示頁數")
-    eq([g[0] for g in groups()], ["（還沒查）"], "還沒查單號時全部在「（還沒查）」")
-    u.step(1)
+    eq([g[0] for g in groups()], ["還沒查單號（第 3 步）　（3 頁）"], "還沒查單號時全部在「還沒查單號」")
+    u.step(2)
     n = len(u.dialogs())
-    u.click(app.lnk_lookup)
+    u.click(app.btn_lookup)
     u.wait_dialog(n)
     eq(app.clipboard_get(), "#PTOOL查減損單號\n123456789 123,999", "複製查單號清單")
     dlg = u.dialogs()[-1]
@@ -43,8 +53,10 @@ def r1(u):
     eq(app.btn_report.cget("text"), "更新並開啟報表", "報表要更新")
 
     section("「無法登錄」分頁")
-    eq(groups(), [("A1130001", "113年度第一批報廢", ["第1頁", "第2頁"]), ("（查不到單號）", "", ["第3頁"])],
-       "依單號＋案名分組，查不到的放最後")
+    eq(groups(), [("減損單號 A1130001　（2 頁）", "案名：113年度第一批報廢", ["第 1 / 3 頁", "第 2 / 3 頁"]),
+                  ("查不到單號　（1 頁）", "", ["第 3 / 3 頁"])],
+       "每張單一張卡片：單號、案名在上，每頁一行（第幾頁／共幾頁），查不到的放最後")
+    has(u.card(2), "都查過了", "③ 全部查過")
     has(app.lbl_nr.cget("text"), "3 頁，分屬 1 張單", "上方說明")
     u.tab(3)
     u.click_row(tv, "p:2", "#0")
@@ -79,7 +91,7 @@ def r1(u):
     u.select(2)
     u.click(app.btn_notreg)
     eq(app.ov.notreg_doc(app.results[2][0][0]), ("", "", "", ""), "取消無法登錄後單號一起消失")
-    eq(app.nb.tab(3, "text"), "無法登錄（2）", "分頁跟著更新")
+    eq(app.nb.tab(3, "text"), "無法登錄／已減損（3）", "分頁跟著更新（第3頁回到已減損）")
     u.close()
 
 

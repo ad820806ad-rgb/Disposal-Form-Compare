@@ -49,6 +49,17 @@ def r1(u):
     eq(u.results()[0], "一致", "標已登錄時順便取消無法登錄")
     eq(app.btn_registered.cget("text"), "↺ 取消已登錄", "按鈕變成取消")
 
+    section("書籤複製結果後切回程式：自動偵測剪貼簿")
+    app.clipboard_clear()
+    app.clipboard_append("#PTOOL報廢結果\n123456789\t123\t成功\t")
+    n = len(u.msgs)
+    app._check_clip_results()  # 視窗拿到焦點時會呼叫（_on_focus_in）
+    check(any(m[0] == "ask" and "偵測到書籤的結果" in m[1] for m in u.msgs[n:]), "問要不要匯入", u.msgs[n:])
+    eq(u.msgs[-1][1], "已匯入登錄結果", "按「是」就匯入")
+    n = len(u.msgs)
+    app._check_clip_results()
+    eq(len(u.msgs), n, "同一份結果只問一次")
+
     section("報表")
     ws = load_workbook(app.write_report())["需求單結果"]
     rows = list(ws.iter_rows(values_only=True))
