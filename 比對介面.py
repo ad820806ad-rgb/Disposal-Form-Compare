@@ -1447,9 +1447,18 @@ class App(tk.Tk):
             if hasattr(self, "lb") and self._labels_shown():
                 self._labels_refresh(reload=True)
 
+    def _popup(self, menu, e):
+        """右鍵選單。Windows 的 tk_popup 要等選單關掉才回來：這段期間不做切回程式的檢查
+        （重新整理資料夾數量、讀剪貼簿會讓原生選單自己關掉，點下去變成點到後面的清單）。"""
+        self._menu_open = True
+        try:
+            menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            self._menu_open = False
+
     def _on_focus_in(self, event):
         # 回到程式時檢查清冊有沒有換（只比對修改時間、大小，很快）
-        if event.widget is self and not self._running():
+        if event.widget is self and not self._running() and not getattr(self, "_menu_open", False):
             self._refresh_counts_of_inputs()  # 也會檢查清冊（_preload_register）
             if not getattr(self, "_clip_job", None):
                 self._clip_job = self.after(200, self._check_clip_results)
@@ -1457,6 +1466,8 @@ class App(tk.Tk):
     def _check_clip_results(self):
         """從書籤按「複製結果」後切回程式：剪貼簿是書籤的結果就問要不要匯入（同一份只問一次）。"""
         self._clip_job = None
+        if getattr(self, "_menu_open", False):
+            return
         if not self.final or self._running() or any(
                 isinstance(w, tk.Toplevel) and w.winfo_viewable() for w in self.winfo_children()):
             return  # 還沒檢查完、或已經開著視窗（貼上登錄結果的視窗自己會貼）
@@ -2639,7 +2650,7 @@ class App(tk.Tk):
                                  state=st["excl"][0])
         self.menu.entryconfigure(7, label=("↺ 取消已登錄" if st["reg"][1] else "✓ 已登錄") + many,
                                  state=st["reg"][0])
-        self.menu.tk_popup(e.x_root, e.y_root)
+        self._popup(self.menu, e)
 
     def _action_state(self):
         """選取的頁能做哪些動作：{動作: (state, 全部都已經是開的)}。"""
@@ -3224,7 +3235,7 @@ class App(tk.Tk):
             text, act, ok = it
             m.add_command(label=text, state="normal" if ok else "disabled",
                           command=(lambda a=act: self._do_action(a, field)) if act else None)
-        m.tk_popup(e.x_root, e.y_root)
+        self._popup(m, e)
 
     # ---------- 快捷鍵、拖移的動作
     def _do_action(self, act, field=None):
