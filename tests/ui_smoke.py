@@ -182,6 +182,10 @@ class Smoke:
             tv.see(str(i))
             a.update()
             x, y, w, h = tv.bbox(str(i), "#2")
+            if y + h > tv.winfo_height():  # see() 可能只露出半列：再捲一列
+                tv.yview_scroll(1, "units")
+                a.update()
+                x, y, w, h = tv.bbox(str(i), "#2")
             self.click(tv, x + min(w // 2, 40), y + h // 2)
         self.settle(400)
 
@@ -282,6 +286,12 @@ class Smoke:
         self.check(top > 0.05, f"預覽沒有停在文件頂端（yview {top:.2f}）")
         x, y = self.field_xy("單價")
         self.check(0 < y < a.canvas.winfo_height(), f"「單價」欄位在預覽畫面裡（y={y}，高 {a.canvas.winfo_height()}）")
+        self.check(not a.tree_f.winfo_ismapped() and a.crop_box.winfo_ismapped(), "細項欄位表預設收合，下面是原圖＋清冊對照")
+        self.check("單價" in a.lbl_cmp_head.cget("text") and "不一致" in a.lbl_cmp_head.cget("text"),
+                   f"對照自動選第一個有問題的欄位（{a.lbl_cmp_head.cget('text')}）")
+        lw = a.lbl_crop_img.master.winfo_width()
+        rw = a.cmp_box.winfo_width()
+        self.check(abs(lw - rw) <= 12, f"原圖和清冊對照各佔一半（{lw} / {rw}）")
 
         print("審核模式＋快捷鍵 W／S／A／D")
         diffs = [i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK)]

@@ -17,6 +17,9 @@ def r1(u):
     # 真的用滑鼠拖分隔線
     sx, sy = app.pw.sash_coord(0)
     u.drag(app.pw, sx + 2, app.pw.winfo_height() // 2, int(app.pw.winfo_width() * 0.30) - sx, 0)
+    check(not app._fields_open and not app.tree_f.winfo_ismapped(), "細項欄位表預設收合")
+    u.click(app.btn_fields)  # 展開欄位表後，上下的分隔線才是自己拖的位置
+    check(app.tree_f.winfo_ismapped(), "按「顯示全部欄位」展開")
     vx, vy = app.vp.sash_coord(0)
     u.drag(app.vp, app.vp.winfo_width() // 2, vy + 2, 0, int(app.vp.winfo_height() * 0.60) - vy)
     app._save_layout()  # 關程式時會做的事（_on_close）

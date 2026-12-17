@@ -27,34 +27,44 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 import 報廢比對 as core
+import 柔和主題 as soft
 import 標籤 as labels
 
-VERSION = "0.6"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "0.7"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
 SKIPPED = core.SKIPPED
 ALL = (*core.STATUSES, *SKIPPED)
-# Apple 風格配色（接近 macOS 系統色）：淺灰底、白色卡片、系統藍只用在主要按鈕與目前位置，其他顏色只表示狀態
-BG_APP = "#f5f5f7"   # 視窗底色
-SURFACE = "#ffffff"  # 卡片
-TEXT = "#1d1d1f"
-TEXT2 = "#6e6e73"    # 次要文字
-SEP = "#e5e5ea"      # 分隔線、卡片邊框
-FILL = "#e9e9ee"     # 次要按鈕
-ACCENT = "#007aff"
-ACCENT_DOWN = "#0062cc"
-ACCENT_SOFT = "#e3eeff"  # 選取的列
-GREEN, RED, ORANGE, PURPLE = "#1f7a35", "#d70015", "#a84b00", "#8944ab"
-GREEN_DOT = "#34c759"
-# 已確認無誤、已修改和「一致」同樣用綠色，畫面比較單純；文字仍會標示狀態
-FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#636366", NOTREG: PURPLE}
-BG = {OK: "#eaf7ee", DIFF: "#ffeceb", CHECK: "#fff3e2", CONFIRMED: "#eaf7ee", FIXED: "#eaf7ee", EXCLUDED: "#f2f2f7",
-      NOTREG: "#f5ecfa", "running": "#eef5ff"}
+# 霧藍柔和極簡配色（柔和主題.py）：灰藍底、白色圓角卡片、主色藍只用在主要按鈕與目前位置，其他顏色只表示狀態
+_P = soft.P
+BG_APP = _P["bg"]        # 視窗底色
+SURFACE = _P["surface"]  # 卡片
+TEXT = _P["text"]
+TEXT2 = _P["text2"]      # 次要文字
+SEP = _P["border"]       # 分隔線、卡片邊框
+FILL = _P["subtle"]      # 卡片裡的淺底區塊
+ACCENT = _P["primary"]
+ACCENT_DOWN = soft.darken(ACCENT, .1)
+ACCENT_SOFT = _P["sel"]  # 選取的列
+GREEN, RED, ORANGE, PURPLE = _P["ok"], _P["bad"], _P["chk"], "#6F3A93"
+GREEN_DOT = _P["ok_box"]
+LINE = "#C9D2DE"         # 步驟之間的線、未完成的圓圈
+# 已確認無誤、已修改和「一致」同樣用綠色，畫面比較單純；文字仍會標示狀態，前面加符號（不只靠顏色分辨）
+FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#566170", NOTREG: PURPLE}
+BG = {OK: _P["ok_bg"], DIFF: _P["bad_bg"], CHECK: _P["chk_bg"], CONFIRMED: _P["ok_bg"], FIXED: _P["ok_bg"],
+      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", "running": "#E6EDFB"}
+SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", "running": "…"}
+
+
+def sym(res):
+    """狀態前面加符號：✓ 一致、✕ 不一致、? 需確認（色弱也分得出來）。"""
+    return f"{SYM[res]} {res}" if res in SYM else res
 # 清單、欄位表的列：沒問題的列維持白底，只有要處理的列上色，一眼就看到
-ROW_BG = {**BG, OK: SURFACE, CONFIRMED: SURFACE, FIXED: SURFACE}
+ROW_BG = {**{k: soft.mix(v, SURFACE, .35) for k, v in BG.items()}, OK: SURFACE, CONFIRMED: SURFACE, FIXED: SURFACE}
 ROW_FG = {**FG, OK: TEXT, CONFIRMED: GREEN, FIXED: GREEN}
-BOX_RGB = {OK: (52, 199, 89), DIFF: (255, 59, 48), CHECK: (255, 149, 0), CONFIRMED: (52, 199, 89), FIXED: (52, 199, 89)}
+BOX_RGB = {OK: soft.rgb(_P["ok_box"]), DIFF: soft.rgb(_P["bad_box"]), CHECK: soft.rgb(_P["chk_box"]),
+           CONFIRMED: soft.rgb(_P["ok_box"]), FIXED: soft.rgb(_P["ok_box"])}
 BOX_OK, BOX_EMPTY = "☑", "☐"  # 已修改欄的勾選框
 UI_FONT = "Microsoft JhengHei UI"
 # 步驟：（名稱、步驟條上的預設短字、說明）
@@ -102,7 +112,7 @@ class Spinner(tk.Canvas):
     def _tick(self):
         self.delete("all")
         p, s = 2, self.size - 2
-        self.create_oval(p, p, s, s, outline="#d1d1d6", width=2)
+        self.create_oval(p, p, s, s, outline=LINE, width=2)
         self.create_arc(p, p, s, s, start=self.angle, extent=110, style="arc", outline=self.color, width=2)
         self.angle = (self.angle - 24) % 360
         self.job = self.after(50, self._tick)
@@ -402,7 +412,7 @@ class App(tk.Tk):
 
     # ---------- 版面
     def _setup_style(self):
-        """Apple 風格：淺灰底、白色卡片、平的按鈕、系統藍只用在主要按鈕和目前位置。"""
+        """霧藍柔和極簡：灰藍底、白色圓角卡片；主要按鈕立體，其他按鈕平面。"""
         self.configure(bg=BG_APP)
         self.option_add("*Label.background", BG_APP)
         self.option_add("*Label.foreground", TEXT)
@@ -457,14 +467,85 @@ class App(tk.Tk):
                      darkcolor=SURFACE, padding=(6, 4))
         st.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
         for o in ("Vertical", "Horizontal"):
-            st.configure(f"{o}.TScrollbar", background="#d1d1d6", troughcolor=SURFACE, bordercolor=SURFACE,
-                         lightcolor="#d1d1d6", darkcolor="#d1d1d6", arrowcolor=TEXT2, gripcount=0, arrowsize=12)
+            st.configure(f"{o}.TScrollbar", background=LINE, troughcolor=SURFACE, bordercolor=SURFACE,
+                         lightcolor=LINE, darkcolor=LINE, arrowcolor=TEXT2, gripcount=0, arrowsize=12)
             st.map(f"{o}.TScrollbar", background=[("active", "#aeaeb2")])
         st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor="#e5e5ea", bordercolor="#e5e5ea",
                      lightcolor=ACCENT, darkcolor=ACCENT, thickness=6)
         st.configure("TCheckbutton", background=BG_APP, foreground=TEXT, indicatorbackground=SURFACE,
                      indicatorforeground=ACCENT)
         st.map("TCheckbutton", background=[("active", BG_APP)])
+        st.configure("TRadiobutton", background=BG_APP, foreground=TEXT, indicatorbackground=SURFACE,
+                     indicatorforeground=ACCENT)
+        st.map("TRadiobutton", background=[("active", BG_APP)])
+
+        # 圓角、立體的圖片樣式（螢幕縮放 150% 時圖也放大）
+        try:
+            sc = max(1.0, self.winfo_fpixels("1i") / 96)
+        except tk.TclError:
+            sc = 1.0
+        self.soft = sk = soft.Soft(self, st, sc, font=(UI_FONT, 10))
+        sk.button("TButton", "secondary", pad=(14, 6))
+        sk.button("Act.TButton", "secondary", pad=(10, 6))
+        sk.button("Big.TButton", "secondary", pad=(16, 6), font=(UI_FONT, 11))
+        sk.button("Accent.TButton", "primary", pad=(18, 6), font=(UI_FONT, 10, "bold"))
+        sk.button("BigAccent.TButton", "primary", pad=(16, 6), font=(UI_FONT, 11, "bold"))
+        sk.button("Link.TButton", "ghost", pad=(10, 6), font=(UI_FONT, 10, "bold"))
+        self.card_pad = sk.card("Card.TFrame")
+        # 放在白色卡片上的版本（S. 開頭）：同樣的圖，邊角底色換成白色（_fit_styles 自動換）
+        for name in ("TButton", "Act.TButton", "Big.TButton", "Accent.TButton", "BigAccent.TButton", "Link.TButton",
+                     "TFrame", "TLabel", "Sub.TLabel", "TCheckbutton", "TRadiobutton", "TNotebook"):
+            st.configure(f"S.{name}", background=SURFACE)
+        st.map("S.TCheckbutton", background=[("active", SURFACE)])
+        st.map("S.TRadiobutton", background=[("active", SURFACE)])
+        st.configure("S.TNotebook.Tab", background=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE, bordercolor=SURFACE)
+        tab = [("selected", ACCENT_SOFT)]
+        st.map("S.TNotebook.Tab", background=tab, lightcolor=tab, darkcolor=tab, bordercolor=tab)
+        st.configure("S.TNotebook", lightcolor=SURFACE, darkcolor=SURFACE, bordercolor=SURFACE)
+        # 統計膠囊：一般、篩選中（加外框）
+        self._chip_style = {}
+        for n, k in enumerate(ALL):
+            sk.chip(f"Chip{n}.TLabel", BG[k], FG[k])
+            sk.chip(f"ChipOn{n}.TLabel", BG[k], FG[k], border=FG[k])
+            self._chip_style[k] = (f"Chip{n}.TLabel", f"ChipOn{n}.TLabel")
+
+    _SURFACE_CLASSES = ("TFrame", "TLabel", "TCheckbutton", "TRadiobutton", "TNotebook", "TButton")
+
+    def _bg_of(self, w):
+        """元件看起來的底色（tk 元件用 bg，ttk 元件看樣式）。"""
+        try:
+            if isinstance(w, ttk.Widget):
+                return ttk.Style(self).lookup(w.cget("style") or w.winfo_class(), "background")
+            return w.cget("bg")
+        except tk.TclError:
+            return BG_APP
+
+    def _fit_styles(self, root=None):
+        """白色卡片裡的 ttk 元件換成「S.」樣式（底色白色）；灰藍底上的換回原本的。"""
+        stack = [root or self]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            if not isinstance(w, ttk.Widget) or w.winfo_class() not in self._SURFACE_CLASSES:
+                continue
+            if isinstance(w, ttk.Frame) and str(w.cget("style")).endswith("Card.TFrame"):
+                continue
+            self._fit_style(w)
+
+    def _fit_style(self, w, name=None):
+        base = name or str(w.cget("style")) or w.winfo_class()
+        if base.startswith("S."):
+            base = base[2:]
+        parent = w.nametowidget(w.winfo_parent())
+        on_card = self._bg_of(parent).lower() == SURFACE.lower() or (
+            isinstance(parent, ttk.Frame) and str(parent.cget("style")).endswith("Card.TFrame"))
+        want = f"S.{base}" if on_card else base
+        if str(w.cget("style")) != want and not (want == w.winfo_class() and not w.cget("style")):
+            w.configure(style=want)
+
+    def _btn_style(self, b, name):
+        """換按鈕樣式（主要／次要），同時配合它所在的底色。"""
+        self._fit_style(b, name)
 
     def _build(self):
         self._setup_style()
@@ -496,7 +577,7 @@ class App(tk.Tk):
         self.steps, self.step_lines = [], []
         for i, (title, short, desc) in enumerate(STEPS):
             if i:
-                ln = tk.Frame(bar, bg="#d1d1d6", height=2, width=32)
+                ln = tk.Frame(bar, bg=LINE, height=2, width=32)
                 ln.pack(side="left", padx=10)
                 self.step_lines.append(ln)
             s = tk.Frame(bar, bg=SURFACE, cursor="hand2")
@@ -525,8 +606,10 @@ class App(tk.Tk):
         # 目前這一步：標題、說明、需要的資料、這一步的按鈕（其他步驟的按鈕不顯示）
         wrap = self._step_wrap = ttk.Frame(self, padding=(20, 14, 20, 0))
         wrap.pack(fill="x")
-        card = tk.Frame(wrap, bg=SURFACE, highlightthickness=1, highlightbackground=SEP)
-        card.pack(fill="x")
+        card_out = ttk.Frame(wrap, style="Card.TFrame", padding=4)
+        card_out.pack(fill="x")
+        card = tk.Frame(card_out, bg=SURFACE)
+        card.pack(fill="x", padx=6, pady=4)
         self.panels = []
         for i, (title, _short, desc) in enumerate(STEPS):
             p = tk.Frame(card, bg=SURFACE, padx=22, pady=14)
@@ -588,8 +671,7 @@ class App(tk.Tk):
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
         for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, NOTREG, EXCLUDED):
-            c = tk.Label(line, text="", bg=BG[key], fg=FG[key], font=(UI_FONT, 10, "bold"), padx=10, pady=2,
-                         cursor="hand2", bd=1, relief="flat")
+            c = ttk.Label(line, text="", style=self._chip_style[key][0], cursor="hand2")
             c.pack(side="left", padx=(0, 6))
             c.bind("<Button-1>", lambda e, k=key: self.set_filter(k))
             Tooltip(c, "點一下只顯示這一類的頁，再點一次顯示全部")
@@ -607,8 +689,10 @@ class App(tk.Tk):
         sash = dict(sashwidth=10, sashrelief="flat", bg=BG_APP, bd=0, opaqueresize=True)
         self.pw = pw = tk.PanedWindow(self, orient="horizontal", **sash)
         pw.pack(fill="both", expand=True, padx=20, pady=(12, 16))
-        left = ttk.Notebook(pw)
-        pw.add(left, minsize=300, stretch="always")
+        self.left_card = lc = ttk.Frame(pw, style="Card.TFrame", padding=(14, 10, 14, 12))
+        pw.add(lc, minsize=300, stretch="always")
+        left = ttk.Notebook(lc)
+        left.pack(fill="both", expand=True)
         self.nb = left
         f1 = ttk.Frame(left)
         left.add(f1, text="需求單")
@@ -644,7 +728,7 @@ class App(tk.Tk):
         self.tree.column("resx", stretch=True)
         self.tree.bind("<<TreeviewSelect>>", self._on_select_page)
         self.tree.bind("<Button-1>", self._on_tree_click)
-        self.tree.tag_configure("filehdr", background="#ececf1", foreground=TEXT, font=(UI_FONT, 10, "bold"))
+        self.tree.tag_configure("filehdr", background=FILL, foreground=TEXT, font=(UI_FONT, 10, "bold"))
         self.tree.bind("<Button-3>", self._page_menu)
         self.tree.bind("<Control-a>", self._select_all_pages)
         self.tree.bind("<Control-A>", self._select_all_pages)
@@ -697,7 +781,7 @@ class App(tk.Tk):
                                  ("items", "編號 分號", 220, True), ("note", "備註", 150, False)):
             self.tree_nr.heading(cid, text=text, anchor="w")
             self.tree_nr.column(cid, width=w, anchor="w", stretch=st)
-        self.tree_nr.tag_configure("group", font=(UI_FONT, 10, "bold"), background="#f2f2f7")
+        self.tree_nr.tag_configure("group", font=(UI_FONT, 10, "bold"), background=FILL)
         self.tree_nr.tag_configure("pending", foreground=TEXT2)
         sbn = ttk.Scrollbar(nr, orient="vertical", command=self.tree_nr.yview)
         self.tree_nr.configure(yscrollcommand=sbn.set)
@@ -708,7 +792,7 @@ class App(tk.Tk):
             self.tree_nr.bind(ev, lambda e: self.after(10, self._remember_nr_open))
         self._nr_closed = set()  # 使用者收合的組（重新整理後維持）
 
-        right = self.right_pane = ttk.Frame(pw)
+        right = self.right_pane = ttk.Frame(pw, style="Card.TFrame", padding=(14, 10, 14, 12))
         pw.add(right, minsize=420, stretch="always")
         head = ttk.Frame(right)  # 頁名、圖例、自動顯示同一列
         head.pack(fill="x", padx=(6, 0))
@@ -739,7 +823,7 @@ class App(tk.Tk):
         vp.pack(fill="both", expand=True, pady=(4, 0), padx=(6, 0))
         cf = ttk.Frame(vp)
         vp.add(cf, minsize=120, stretch="always")
-        self.canvas = tk.Canvas(cf, bg="#e8e8ed", highlightthickness=0, cursor="hand2")
+        self.canvas = tk.Canvas(cf, bg=FILL, highlightthickness=0, cursor="hand2")
         sb = ttk.Scrollbar(cf, orient="vertical", command=self.canvas.yview)
         self.hsb = ttk.Scrollbar(cf, orient="horizontal", command=self.canvas.xview)  # 放大時才顯示
         self.canvas.configure(yscrollcommand=sb.set, xscrollcommand=self.hsb.set)
@@ -754,8 +838,8 @@ class App(tk.Tk):
         self.canvas.bind("<ButtonRelease-1>", self._on_canvas_release)
         self.canvas.bind("<Button-3>", self._on_canvas_menu)
 
-        df = ttk.Frame(vp)
-        vp.add(df, minsize=170, stretch="always")
+        df = self.details = ttk.Frame(vp)
+        vp.add(df, minsize=80, stretch="always")
         act = self.act = ttk.Frame(df)
         act.pack(side="bottom", fill="x", pady=(6, 0))
         r1 = self._act_r1 = ttk.Frame(act)
@@ -791,31 +875,58 @@ class App(tk.Tk):
         self.btn_unmark.pack_forget()
         self.btn_exclude.pack_forget()
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
-        self.crop_box = tk.Frame(df, bg=SURFACE, highlightthickness=1, highlightbackground=SEP)
-        self.lbl_crop_title = tk.Label(self.crop_box, text="", bg=SURFACE, fg=TEXT, font=(UI_FONT, 10, "bold"),
-                                       anchor="nw", justify="left", width=10)
-        self.lbl_crop_title.pack(side="left", fill="y", padx=(6, 4), pady=4)
-        self.lbl_crop_img = tk.Label(self.crop_box, bg="#ffffff", bd=0)
-        self.lbl_crop_img.pack(side="left", padx=(0, 6), pady=4)
+        # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有減損單）的對照，各佔一半
+        self.crop_box = tk.Frame(df, bg=SURFACE)
+        self.crop_box.columnconfigure((0, 1), weight=1, uniform="half")
+        cl = tk.Frame(self.crop_box, bg=FILL, padx=10, pady=8)
+        cl.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
+        self.lbl_crop_title = tk.Label(cl, text="", bg=FILL, fg=TEXT2, font=(UI_FONT, 9, "bold"), anchor="w")
+        self.lbl_crop_title.pack(anchor="w")
+        self.lbl_crop_img = tk.Label(cl, bg="#ffffff", bd=0)
+        self.lbl_crop_img.pack(anchor="w", pady=(4, 0))
+        cr = self.cmp_box = tk.Frame(self.crop_box, bg=FILL, padx=12, pady=8)
+        cr.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
+        self.lbl_cmp_head = tk.Label(cr, text="", bg=FILL, font=(UI_FONT, 10, "bold"), anchor="w")
+        self.lbl_cmp_head.pack(anchor="w", fill="x")
+        self.cmp_rows = tk.Frame(cr, bg=FILL)
+        self.cmp_rows.pack(anchor="w", fill="x", pady=(4, 0))
+        self.lbl_cmp_why = tk.Label(cr, text="", bg=FILL, fg=TEXT2, anchor="w", justify="left")
+        self.lbl_cmp_why.pack(anchor="w", fill="x", pady=(4, 0))
+        cr.bind("<Configure>", lambda e: self.lbl_cmp_why.configure(wraplength=max(120, e.width - 26)))
+        self._crop_w = 0
+        self.crop_box.bind("<Configure>", self._on_crop_resize)
+        for w in (cl, self.lbl_crop_img):
+            Tooltip(w, "這個欄位的掃描原圖（比預覽清楚）。在預覽圖上點別的欄位框可以換")
+        # 細項欄位表：預設收合，按「顯示全部欄位」才展開
+        fb = self.fields_bar = ttk.Frame(df)
+        fb.pack(side="top", fill="x", pady=(2, 2))
+        self.btn_fields = ttk.Button(fb, text="", style="Link.TButton", takefocus=0, command=self.toggle_fields)
+        self.btn_fields.pack(side="left")
         self.tree_f = self._make_tree(
             df, [("field", "欄位", 110), ("form", "需求單（辨識）", 170), ("ledger", "減損單", 150), ("reg", "清冊", 150), ("res", "結果", 115), ("why", "說明", 300)],
             selectmode="extended")
         for k in ALL:
             self.tree_f.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG[k])
         self.tree_f.bind("<<TreeviewSelect>>", self._on_select_field)
+        self._fields_open = bool(self._layout.get("fields_open", False))
+        self._apply_fields_open()
+        self.vp.bind("<Configure>", lambda e: self._fit_details_soon(), add="+")
         self._show_placeholder()
         self._build_start_card()
         self._update_cards()
         if self._layout.get("folders_open"):
             self._toggle_folders()
         self._build_review()
+        self._fit_styles()
         self.after(300, self._restore_sashes)
 
     def _build_start_card(self):
         """剛打開、還沒檢查時：中間一張起步卡（放掃描檔 → 放清冊 → 開始檢查），清單和預覽等有資料才出現。"""
         card = self.start_card = tk.Frame(self, bg=BG_APP)
-        box = tk.Frame(card, bg=SURFACE, padx=36, pady=28, highlightthickness=1, highlightbackground=SEP)
-        box.place(relx=0.5, rely=0.42, anchor="center")
+        outer = ttk.Frame(card, style="Card.TFrame", padding=4)
+        outer.place(relx=0.5, rely=0.42, anchor="center")
+        box = tk.Frame(outer, bg=SURFACE, padx=34, pady=26)
+        box.pack(padx=6, pady=4)
         tk.Label(box, text="開始之前", bg=SURFACE, font=(UI_FONT, 17, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
         tk.Label(box, text="照順序做這三件事，程式會辨識需求單並和清冊比對。", bg=SURFACE, fg=TEXT2
                  ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 16))
@@ -893,8 +1004,9 @@ class App(tk.Tk):
 
     def _build_review(self):
         """審核模式右邊的面板：一次一頁，主要動作做大按鈕＋快速鍵，做完自動跳下一筆。"""
-        rp = self.review_panel = tk.Frame(self.pw, bg=SURFACE, padx=20, pady=18,
-                                          highlightthickness=1, highlightbackground=SEP)
+        self.review_panel = ttk.Frame(self.pw, style="Card.TFrame", padding=4)
+        rp = tk.Frame(self.review_panel, bg=SURFACE, padx=18, pady=14)
+        rp.pack(fill="both", expand=True, padx=6, pady=4)
         top = tk.Frame(rp, bg=SURFACE)
         top.pack(fill="x")
         tk.Label(top, text="審核待處理", bg=SURFACE, font=(UI_FONT, 12, "bold")).pack(side="left")
@@ -1003,7 +1115,7 @@ class App(tk.Tk):
                 self._split_h = round(self.pw.sash_coord(0)[0] / w, 4)  # 記住清單模式的分隔線
             except tk.TclError:
                 pass
-            self.pw.forget(self.nb)
+            self.pw.forget(self.left_card)
             self.pw.add(self.review_panel, minsize=340, stretch="never", width=self._review_width())
             self.act.pack_forget()
             self._step_wrap.pack_forget()  # 審核時專心看需求單：步驟說明先收起來
@@ -1017,7 +1129,7 @@ class App(tk.Tk):
             self.canvas.focus_set()
         else:
             self.pw.forget(self.review_panel)
-            self.pw.add(self.nb, before=self.right_pane, minsize=300, stretch="always")
+            self.pw.add(self.left_card, before=self.right_pane, minsize=300, stretch="always")
             self._step_wrap.pack(fill="x", before=self._prog_row)
             self._in_review = False
             self._update_action_buttons()
@@ -1099,7 +1211,7 @@ class App(tk.Tk):
             return
         (f, item, res, note), det = self._eff(cur)
         self.lbl_rv_key.configure(text=f.key if f.ok and f.key else "（沒讀到編號）", font=("Consolas", 18, "bold"))
-        self.lbl_rv_badge.configure(text=res, bg=BG[res], fg=FG[res])
+        self.lbl_rv_badge.configure(text=sym(res), bg=BG[res], fg=FG[res])
         name = f.values.get("名稱", "") if f.ok else ""
         where = f"{f.file}　第 {f.page} 頁" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
         if item:
@@ -1115,7 +1227,7 @@ class App(tk.Tk):
             rv = d[7] if len(d) > 7 else None
             box = tk.Frame(self.rv_issues, bg=BG[r], padx=12, pady=8)
             box.pack(fill="x", pady=(0, 6))
-            tk.Label(box, text=f"{fname}　{r}", bg=BG[r], fg=FG[r], font=(UI_FONT, 10, "bold"), anchor="w").pack(anchor="w")
+            tk.Label(box, text=f"{fname}　{sym(r)}", bg=BG[r], fg=FG[r], font=(UI_FONT, 10, "bold"), anchor="w").pack(anchor="w")
             vals = [f"需求單　{fv or '—'}"]
             if not self.first_round:
                 vals.append(f"減損單　{'—' if lv is None else lv}")
@@ -1169,7 +1281,7 @@ class App(tk.Tk):
             cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
             cv.create_text(14, 14, text=str(i + 1), fill="#ffffff", font=(UI_FONT, 10, "bold"))
         else:
-            cv.create_oval(2, 2, 26, 26, fill=SURFACE, outline="#c7c7cc", width=1.5)
+            cv.create_oval(2, 2, 26, 26, fill=SURFACE, outline=LINE, width=1.5)
             cv.create_text(14, 14, text=str(i + 1), fill=TEXT2, font=(UI_FONT, 10, "bold"))
         s["title"].configure(fg=ACCENT if viewed else (TEXT if state != "todo" else TEXT2))
 
@@ -1189,7 +1301,9 @@ class App(tk.Tk):
                 return
             split = self._split_h if self._in_review else round(self.pw.sash_coord(0)[0] / w, 4)
             data = {"split_h": split,
-                    "split_v": round(self.vp.sash_coord(0)[1] / h, 4),
+                    "split_v": round(self.vp.sash_coord(0)[1] / h, 4) if self._fields_open else
+                    self._layout.get("split_v", 0.55),
+                    "fields_open": self._fields_open,
                     "folders_open": bool(self.folder_grid.winfo_ismapped()),
                     "keys": self.keys, "gestures": self.gestures}
             (core.HERE / LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1204,7 +1318,10 @@ class App(tk.Tk):
         fh = min(0.8, max(0.2, float(self._layout.get("split_h", 0.42))))
         fv = min(0.85, max(0.2, float(self._layout.get("split_v", 0.55))))
         self.pw.sash_place(0, int(w * fh), 0)
-        self.vp.sash_place(0, 0, int(h * fv))
+        if self._fields_open:  # 欄位表展開：照上次自己拖的位置
+            self.vp.sash_place(0, 0, int(h * fv))
+        else:
+            self._fit_details_soon()
 
     def _make_tree(self, parent, cols, selectmode="browse"):
         tv = ttk.Treeview(parent, columns=[c[0] for c in cols], show="headings", selectmode=selectmode)
@@ -1379,17 +1496,17 @@ class App(tk.Tk):
             elif btn_rv.winfo_manager():
                 btn_rv.pack_forget()
             redo = have and self.first_round == first
-            btn_run.configure(style="TButton" if show_rv or (redo and first and not pending) else "Accent.TButton",
-                              text=("重新檢查" if first else "重新比對") if redo else ("▶ 開始檢查" if first else "▶ 開始比對"))
+            self._btn_style(btn_run, "TButton" if show_rv or (redo and first and not pending) else "Accent.TButton")
+            btn_run.configure(text=("重新檢查" if first else "重新比對") if redo else ("▶ 開始檢查" if first else "▶ 開始比對"))
         # 這一步做完了：「下一步」變成藍色主按鈕（這一步原本的主按鈕變次要）
         done = [have and self.first_round and not pending and not running,
                 have and self.first_round and self.copied and not running,
                 bool(n_ledger) and have and not running, False]
         for i, p in enumerate(self.panels):
             if p["next"] is not None:
-                p["next"].configure(style="Accent.TButton" if done[i] else "Link.TButton")
-        self.btn_copy.configure(style="TButton" if done[1] else "Accent.TButton")
-        self.btn_open_ledger.configure(style="TButton" if done[2] else "Accent.TButton")
+                self._btn_style(p["next"], "Accent.TButton" if done[i] else "Link.TButton")
+        self._btn_style(self.btn_copy, "TButton" if done[1] else "Accent.TButton")
+        self._btn_style(self.btn_open_ledger, "TButton" if done[2] else "Accent.TButton")
         # 減損單的兩個分頁：只在第 3、4 步（下載減損單、第二輪比對）顯示
         if hasattr(self, "_ledger_tabs"):
             want = self._view in (2, 3) or (have and not self.first_round)
@@ -1424,7 +1541,7 @@ class App(tk.Tk):
         reg = self.ov.is_registered(f) and res != EXCLUDED
         if reg:
             note = "【已登錄】" + note
-        resx = (f"{box} " if box else "　 ") + res + ("・已登錄" if reg else "")
+        resx = (f"{box} " if box else "　 ") + sym(res) + ("・已登錄" if reg else "")
         self.tree.item(str(idx), values=(box, f"第{f.page}頁", f.key if f.ok else "", res, note, resx), tags=(res,))
 
     def _update_chips(self):
@@ -1433,14 +1550,14 @@ class App(tk.Tk):
             counts[row[2]] += 1
         chips = list(self.chips.items())
         for n, (k, lb) in enumerate(chips):
-            lb.configure(text=f"{k} {counts[k]}")
+            lb.configure(text=f"{SYM[k]} {k} {counts[k]}")
             if k in (*SKIPPED, CONFIRMED, FIXED) and not counts[k]:
                 lb.pack_forget()  # 沒有的就不顯示，畫面比較乾淨
             elif not lb.winfo_manager() and k in (*SKIPPED, CONFIRMED, FIXED):
                 # 放回統計數字那一段：排在後面第一個有顯示的數字前面（排版優先）
                 nxt = next((c for _k, c in chips[n + 1:] if c.winfo_manager()), getattr(self, "btn_report", None))
                 lb.pack(side="left", padx=(0, 6), **({"before": nxt} if nxt is not None else {}))
-            lb.configure(relief="solid" if self._filter == k else "flat")
+            lb.configure(style=self._chip_style[k][1 if self._filter == k else 0])
         pending = counts[DIFF] + counts[CHECK]
         self._problem_pages |= {i for i in self.results if self._row_status(i) in (DIFF, CHECK)}
         if hasattr(self, "btn_next"):
@@ -2370,7 +2487,7 @@ class App(tk.Tk):
                 r.pack_forget()
             shown_rows += want
         if shown_rows and not self.act.winfo_manager():
-            self.act.pack(side="bottom", fill="x", pady=(6, 0), before=self.tree_f.scrollbar)
+            self.act.pack(side="bottom", fill="x", pady=(6, 0), before=self.fields_bar)
         elif not shown_rows and self.act.winfo_manager():
             self.act.pack_forget()
 
@@ -2408,7 +2525,7 @@ class App(tk.Tk):
                 self.tree.insert("", "end", iid=f"file:{idx}", values=("", "檔案", name, "", "", ""), tags=("filehdr",))
                 self._row_order.append(f"file:{idx}")
             self._last_file = name
-            self.tree.insert("", "end", iid=str(idx), values=("", f"第{pno}頁", "", "辨識中…", "", "　 辨識中…"), tags=("running",))
+            self.tree.insert("", "end", iid=str(idx), values=("", f"第{pno}頁", "", "辨識中…", "", "　 … 辨識中"), tags=("running",))
             self._row_order.append(str(idx))
             self._apply_filter()
             if self.var_follow.get():
@@ -2510,7 +2627,7 @@ class App(tk.Tk):
         if idx in self.results:
             (f, item, res, note), det = self._eff(idx)
             ledger_txt = f"　↔　減損單第{item.page}頁" if item else ""
-            self.lbl_page.configure(text=f"{f.file} 第{f.page}頁　{res}{ledger_txt}", foreground=FG[res])
+            self.lbl_page.configure(text=f"{f.file} 第{f.page}頁　{sym(res)}{ledger_txt}", foreground=FG[res])
             self._set_note(("【已登錄】" if self.ov.is_registered(f) and res != EXCLUDED else "") + (note or ""))
             # 有問題的欄位排前面（不一致 → 需確認 → 已確認／已修改 → 一致），同一類維持原本順序
             for d in sorted(det, key=lambda d: FIELD_ORDER.get(d[5], 3)):
@@ -2522,11 +2639,15 @@ class App(tk.Tk):
                     self.tree_f.selection_add(iid)
             if not det:
                 self.tree_f.insert("", "end", values=("（整頁）", "", "", "", res, note), tags=(res,))
-            elif self._in_review and not keep_fields:  # 審核時先選第一個有問題的欄位：顯示放大的掃描圖
-                first = next((i for i in self.tree_f.get_children()
-                              if self.tree_f.item(i, "tags")[0] in (DIFF, CHECK)), None)
+            elif not keep_fields:  # 先選第一個有問題的欄位（沒有就第一個）：下面顯示放大的掃描圖和清冊對照
+                kids = self.tree_f.get_children()
+                first = next((i for i in kids if self.tree_f.item(i, "tags")[0] in (DIFF, CHECK)), kids[0] if kids else None)
                 if first:
                     self.tree_f.selection_set(first)
+                    self.sel_field = self.tree_f.item(first, "values")[0]
+            if not self._fields_open:
+                n = len(self.tree_f.get_children())
+                self.btn_fields.configure(text=f"▸ 顯示全部欄位（{n}）")
         elif idx in self.raw_pages:
             self._set_note("")
             name, pno, _ = self.raw_pages[idx]
@@ -2802,7 +2923,7 @@ class App(tk.Tk):
                 c.move(t, sx, sy)
                 x1, y1, x2, y2 = x1 + sx, y1 + sy, x2 + sx, y2 + sy
             r = c.create_rectangle(x1 - 10, y1 - 6, x2 + 10, y2 + 6, fill=ACCENT if on else SURFACE,
-                                   outline=ACCENT if on else "#c7c7cc", tags="gesture")
+                                   outline=ACCENT if on else LINE, tags="gesture")
             c.tag_lower(r, t)
 
     def _on_canvas_release(self, e):
@@ -3059,11 +3180,12 @@ class App(tk.Tk):
             show(p["desc"], not short, anchor="w", before=p["info"])
             p["frame"].configure(pady=8 if short else 12)
         st = ttk.Style(self)  # 矮的時候大按鈕變矮一點，審核面板的欄位區才有空間
-        st.configure("Big.TButton", padding=(16, 6 if short else 10))
-        st.configure("BigAccent.TButton", padding=(16, 6 if short else 10))
+        # 圖片按鈕的內距在柔和主題裡；這裡只在不矮的時候多加一點高度
+        st.configure("Big.TButton", padding=(0, 0 if short else 3))
+        st.configure("BigAccent.TButton", padding=(0, 0 if short else 3))
         show(self.lbl_round, narrow == "m", side="left", padx=(0, 8), before=self.chips[OK])
         self._compact = narrow != "m"
-        st.configure("Act.TButton", padding=(6, 6) if narrow == "xs" else (10, 6))
+        st.configure("Act.TButton", padding=(-4, 0) if narrow == "xs" else 0)
         self.lbl_r1.configure(width=13 if narrow == "m" else 9, text=self._t("程式判斷錯了：", "判斷錯了："))
         self.lbl_r2.configure(width=13 if narrow == "m" else 9)
         show(self.legend, narrow == "m", side="right", padx=(0, 10), after=self.lbl_zoom)
@@ -3120,18 +3242,110 @@ class App(tk.Tk):
         if self._img_w > cw:
             self.canvas.xview_moveto(max(0.0, (cx - cw / 2) / self._img_w))
 
+    # ---------- 細項欄位表（預設收合）
+    def toggle_fields(self):
+        self._fields_open = not self._fields_open
+        self._apply_fields_open()
+
+    def _apply_fields_open(self):
+        tv, sb = self.tree_f, self.tree_f.scrollbar
+        n = len(tv.get_children())
+        if self._fields_open:
+            if not tv.winfo_manager():
+                sb.pack(side="right", fill="y")
+                tv.pack(fill="both", expand=True)
+            self.btn_fields.configure(text="▾ 收合欄位表")
+            self.after_idle(self._place_open_sash)
+        else:
+            if tv.winfo_manager():
+                tv.pack_forget()
+                sb.pack_forget()
+            self.btn_fields.configure(text=f"▸ 顯示全部欄位（{n}）" if n else "▸ 顯示全部欄位")
+            self._fit_details_soon()
+
+    def _place_open_sash(self):
+        """展開欄位表：照上次的比例，但至少讓欄位表有約 6 列高。"""
+        h = self.vp.winfo_height()
+        frac = min(0.85, max(0.2, float(self._layout.get("split_v", 0.55))))
+        fixed = self.details.winfo_reqheight() - self.tree_f.winfo_reqheight()
+        self.vp.sash_place(0, 0, max(120, min(int(h * frac), h - fixed - 220)))
+
+    def _fit_details_soon(self):
+        if not getattr(self, "_fit_job", None):
+            self._fit_job = self.after_idle(self._fit_details)
+
+    def _fit_details(self):
+        """欄位表收合時：下面這塊剛好放得下原圖對照和按鈕，其他空間都給預覽圖。"""
+        self._fit_job = None
+        if self._fields_open:
+            return
+        h = self.vp.winfo_height()
+        if h < 100:
+            return
+        need = self.details.winfo_reqheight() + 4
+        try:
+            cur = self.vp.sash_coord(0)[1]
+        except tk.TclError:
+            return
+        want = max(120, h - need - int(self.vp.cget("sashwidth")))
+        if abs(cur - want) > 2:
+            self.vp.sash_place(0, 0, want)
+
+    def _on_crop_resize(self, e):
+        if abs(e.width - self._crop_w) > 8:  # 寬度變了：原圖重新縮放到半邊寬
+            self._crop_w = e.width
+            self.after_idle(self._update_crop)
+
+    def _update_compare(self, d):
+        """右半邊：這個欄位需求單、（減損單、）清冊的值和判定。"""
+        for w in self.cmp_rows.winfo_children():
+            w.destroy()
+        if d is None:
+            self.lbl_cmp_head.configure(text="", bg=FILL)
+            self.lbl_cmp_why.configure(text="")
+            self.cmp_box.configure(bg=FILL)
+            return
+        fname, fv, lv, r, why = d[2:7]
+        rv = d[7] if len(d) > 7 else None
+        bg = BG.get(r, FILL)
+        self.cmp_box.configure(bg=bg)
+        self.cmp_rows.configure(bg=bg)
+        self.lbl_cmp_head.configure(text=f"{fname}　{sym(r)}", bg=bg, fg=FG.get(r, TEXT))
+        rows = [("需求單（辨識）", fv)]
+        if not self.first_round:
+            rows.append(("減損單", lv))
+        rows.append(("清冊", rv))
+        for k, (lab, val) in enumerate(rows):
+            tk.Label(self.cmp_rows, text=lab, bg=bg, fg=TEXT2, anchor="w").grid(row=k, column=0, sticky="w", padx=(0, 12))
+            tk.Label(self.cmp_rows, text="—" if val in (None, "") else val, bg=bg, fg=TEXT, anchor="w",
+                     font=("Consolas", 12, "bold")).grid(row=k, column=1, sticky="w")
+        self.lbl_cmp_why.configure(text=why or "", bg=bg)
+
     def _update_crop(self):
-        """選了一個欄位：在欄位表上方顯示該欄位的原始掃描圖（300 DPI，比預覽圖清楚很多）。"""
-        img = None
+        """選了一個欄位：左邊是該欄位的原始掃描圖（300 DPI，比預覽圖清楚很多），右邊是和清冊的對照。"""
+        img, det = None, None
         if self.sel_field and self.shown in self.results:
             img = self.results[self.shown][0][0].crops.get(self.sel_field)
-        if img is None or not getattr(img, "size", 0):
+            det = next((d for d in self._eff(self.shown)[1] if d[2] == self.sel_field), None)
+        if det is None:
             if self.crop_box.winfo_manager():
                 self.crop_box.pack_forget()
+            self.lbl_crop_img.configure(image="")
+            self._crop_photo = None
+            self._fit_details_soon()
+            return
+        if not self.crop_box.winfo_manager():
+            self.crop_box.pack(side="top", fill="x", pady=(4, 2), before=self.fields_bar)
+        self._update_compare(det)
+        self.lbl_crop_title.configure(text=f"{self.sel_field}　掃描原圖")
+        self._fit_details_soon()
+        if img is None or not getattr(img, "size", 0):
+            self.lbl_crop_img.configure(image="", text="（這個欄位沒有掃描圖）", bg=FILL, fg=TEXT2)
             self._crop_photo = None
             return
         h, w = img.shape[:2]
-        avail = max(200, self.tree_f.winfo_width() - 130)
+        bw = self.crop_box.winfo_width() if self.crop_box.winfo_width() > 50 else self.details.winfo_width()
+        avail = max(140, bw // 2 - 34)
         s = min(CROP_MAX_H / h, avail / w, 1.5)
         size = (max(1, int(w * s)), max(1, int(h * s)))
         cache = self.__dict__.setdefault("_crop_cache", OrderedDict())
@@ -3142,11 +3356,10 @@ class App(tk.Tk):
             cache[(id(img), size)] = (img, im)
             while len(cache) > 60:
                 cache.popitem(last=False)
-        self._crop_photo = ImageTk.PhotoImage(im)
-        self.lbl_crop_img.configure(image=self._crop_photo)
-        self.lbl_crop_title.configure(text=f"{self.sel_field}\n掃描原圖")
-        if not self.crop_box.winfo_manager():
-            self.crop_box.pack(side="top", fill="x", pady=(0, 4), before=self.tree_f.scrollbar)
+        photo = ImageTk.PhotoImage(im)
+        self.lbl_crop_img.configure(image=photo, text="", bg="#ffffff")
+        self._crop_photo = photo
+        self._fit_details_soon()
 
     # ---------- 篩選、搜尋、跳到待處理
     def _row_status(self, idx):
@@ -3214,7 +3427,7 @@ class App(tk.Tk):
             self.exit_review()
         self._filter = None if self._filter == status else status
         for k, lb in self.chips.items():
-            lb.configure(relief="solid" if self._filter == k else "flat")
+            lb.configure(style=self._chip_style[k][1 if self._filter == k else 0])
         self._apply_filter(keep_shown=False)
         self._ensure_shown_listed()
 

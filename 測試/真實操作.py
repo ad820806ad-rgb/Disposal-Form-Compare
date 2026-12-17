@@ -282,7 +282,8 @@ def _patch_menus():
                     _choose(idx, n, state)
                 finally:
                     _pick.pop("busy", None)
-            later(0.6, go)
+            if WIN:
+                later(0.6, go)
             later(4.0, lambda: _dismiss(state))  # 保險：選不到時把選單關掉，測試記失敗，不要卡住
             if not WIN:  # Tk（Linux）選單：放開右鍵時滑鼠若在項目上會觸發或關掉選單；選單開在滑鼠右下一點
                 x, y = x + 6, y + 6
@@ -290,10 +291,37 @@ def _patch_menus():
                 return orig(self, x, y, entry)
             finally:
                 state["open"] = False
+                if not WIN:  # Tk 自己畫的選單：選單排好後算出項目位置，真的用滑鼠點（按 ↓ 在程式忙時會漏掉）
+                    self.after(400, lambda: _click_tk_item(self, idx))
         return orig(self, x, y, entry)
 
     tk.Menu.tk_popup = tk_popup
     tk.Menu._real_input_patched = True
+
+
+def _click_tk_item(menu, idx):
+    """Linux：在主執行緒算出 Tk 選單項目的螢幕位置，再從另一個執行緒真的用滑鼠點。"""
+    if idx is None:
+        _pick.pop("busy", None)
+        _press_raw("escape")
+        return
+    menu.update_idletasks()
+    y0 = menu.yposition(idx)
+    end = menu.index("end")
+    y1 = menu.yposition(idx + 1) if idx < end else menu.winfo_height()
+    x = menu.winfo_rootx() + menu.winfo_width() // 2
+    y = menu.winfo_rooty() + (y0 + y1) // 2
+
+    def go():
+        try:
+            _move(x, y)
+            time.sleep(0.15)
+            _down(1)
+            time.sleep(0.05)
+            _up(1)
+        finally:
+            _pick.pop("busy", None)
+    later(0, go)
 
 
 def _choose(idx, n, state):

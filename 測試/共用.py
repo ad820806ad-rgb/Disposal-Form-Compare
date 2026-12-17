@@ -313,6 +313,10 @@ class UI:
         tv.see(iid)
         self.app.update()
         bb = tv.bbox(iid, col) or tv.bbox(iid)
+        if bb and bb[1] + bb[3] > tv.winfo_height():  # see() 可能只露出半列：再捲一列
+            tv.yview_scroll(1, "units")
+            self.app.update()
+            bb = tv.bbox(iid, col) or tv.bbox(iid)
         x, y, w, h = bb
         return x + min(w // 2, 40), y + h // 2
 
@@ -334,8 +338,11 @@ class UI:
         check(got == sorted(idxs), f"清單點選第 {', '.join(str(i + 1) for i in idxs)} 頁", got)
 
     def select_field(self, name):
-        """點右下欄位表的某個欄位。"""
+        """點右下欄位表的某個欄位（欄位表收合時先按「顯示全部欄位」展開）。"""
         tv = self.app.tree_f
+        if not self.app._fields_open:
+            self.click(self.app.btn_fields)
+            self.pump(200)
         iid = next(i for i in tv.get_children() if tv.item(i, "values")[0] == name)
         self.click_row(tv, iid, "#1")
 
