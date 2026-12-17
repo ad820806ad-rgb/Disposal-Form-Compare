@@ -4,18 +4,22 @@ import time
 
 from openpyxl import load_workbook
 
-from 共用 import D, FORMS_PDF, core, eq, finish, has, check, section, workdir, save_shared_cache
+from 共用 import D, FORMS_PDF, REAL_OCR, core, eq, finish, has, check, section, workdir, save_shared_cache
 
 w = workdir("01_核心", cache=False)
 pdf = w / "需求單掃描" / FORMS_PDF.name
 register = core.load_register(sorted((w / "清冊").iterdir()))
 
-section("辨識與辨識暫存")
-t = time.time()
-forms = core.read_forms(pdf, None)
+if REAL_OCR:
+    section("辨識與辨識暫存（真的辨識）")
+    forms = core.read_forms(pdf, None)
+    cache = list((w / core.CACHE_DIR).iterdir())
+    eq(len(cache), 1, "辨識結果存進辨識暫存")
+else:
+    section("辨識暫存（這台沒有繁中 OCR：用存好的辨識結果；真的辨識在每週／手動的完整測試跑）")
+    forms = core.load_cached_forms(pdf)
+    check(forms is not None, "存好的辨識結果對得上假需求單（檔案內容沒變）")
 eq([f.key for f in forms], ["123456789-0000123", "123456789-0000123", "123456789-0000999"], "辨識出 3 頁的編號-分號")
-cache = list((w / core.CACHE_DIR).iterdir())
-eq(len(cache), 1, "辨識結果存進辨識暫存")
 t = time.time()
 forms2 = core.load_cached_forms(pdf)
 check(time.time() - t < 2, "讀暫存很快（不重新辨識）")

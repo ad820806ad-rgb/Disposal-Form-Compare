@@ -33,6 +33,9 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 import 報廢比對 as core  # noqa: E402
 import 比對介面 as ui  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "測試"))
+import 真實操作 as real  # noqa: E402  真的移動滑鼠、按鍵盤（Windows：SendInput；Linux：xdotool）
+
 SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "smoke_shots")
 SHOTS.mkdir(parents=True, exist_ok=True)
 core.HERE = Path(tempfile.mkdtemp(prefix="ui_smoke_"))  # 人工確認紀錄、報表、版面設定都寫到暫存資料夾
@@ -115,7 +118,9 @@ def make_data():
 
 class Smoke:
     def __init__(self):
+        real.dpi_aware()
         self.app = ui.App()
+        self.app.attributes("-topmost", True)  # 真的滑鼠才點得到
         if WIN:
             self.app.state("normal")  # 程式預設最大化；測試要自己調大小
         self.app.geometry("1440x900+0+0")
@@ -154,10 +159,48 @@ class Smoke:
         self.settle(700)
 
     def key(self, ch):
+        """真的按鍵盤（焦點在預覽上，就像看著預覽按鍵）。"""
+        self.app.focus_force()
         self.app.canvas.focus_force()
-        self.app.update()
-        self.app.canvas.event_generate(f"<KeyPress-{ch}>")
+        self.settle(80)
+        real.key(self.app, ch)
         self.settle(250)
+
+    def click(self, w, x=None, y=None, **kw):
+        real.click(self.app, w, x, y, **kw)
+        self.settle(200)
+
+    def goto(self, i):
+        """清單模式：點左邊清單的那一頁；審核模式沒有清單，直接換頁。"""
+        a = self.app
+        if a._in_review:
+            a._jump(i)
+        else:
+            tv = a.tree
+            tv.see(str(i))
+            a.update()
+            x, y, w, h = tv.bbox(str(i), "#2")
+            self.click(tv, x + min(w // 2, 40), y + h // 2)
+        self.settle(400)
+
+    def enter_review(self):
+        self.click(self.app.rb_review)  # 「審核待處理」
+        self.settle(400)
+
+    def exit_review(self):
+        self.key("Escape")
+
+    def drag_field(self, x, y, dy, shot=None):
+        """在預覽 (x, y) 按住滑鼠、往上／下拖 dy 再放開。"""
+        c = self.app.canvas
+        real.drag(self.app, c, x, y, 0, dy)
+        self.settle(150)
+        showing = bool(c.find_withtag("gesture"))
+        if shot:
+            self.shot(shot)
+        real.drag_release(self.app)
+        self.settle(300)
+        return showing
 
     def feed(self, forms, register):
         a = self.app
@@ -222,7 +265,7 @@ class Smoke:
             self.shot(f"list_{w}x{h}")
 
         print("換頁自動捲到有問題的欄位")
-        a._jump(3)  # 第 4 頁：單價不一致，表格在頁面中段
+        self.goto(3)  # 第 4 頁：單價不一致，表格在頁面中段
         self.settle(500)
         top = a.canvas.yview()[0]
         self.check(top > 0.05, f"預覽沒有停在文件頂端（yview {top:.2f}）")
@@ -233,7 +276,7 @@ class Smoke:
         diffs = [i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK)]
         a.tree.selection_set([str(i) for i in diffs])  # 清單多選了好幾頁，進審核後只能改畫面上這一頁
         a.update()
-        a.enter_review()
+        self.enter_review()
         self.settle(600)
         self.check(a._in_review and a.review_panel.winfo_ismapped(), "進入審核模式")
         self.shot("review")
@@ -255,12 +298,11 @@ class Smoke:
         self.key("d")
         self.check(a._row_status(second) == ui.CONFIRMED, "D＝整頁標記為無異常")
         self.check(a._pending() == p0 - 1, f"待處理剩 {a._pending()}")
-        a.exit_review()
+        self.exit_review()
         self.settle(300)
         before = {i: a._row_status(i) for i in a.results}
-        a.ent_search.focus_force()
-        a.update()
-        a.ent_search.event_generate("<KeyPress-a>")
+        self.click(a.ent_search)  # 點搜尋框，真的打一個 a
+        real.key(a, "a")
         self.settle(200)
         after = {i: a._row_status(i) for i in a.results}
         self.check(before == after, f"搜尋框裡打字不會觸發快捷鍵（{[i for i in a.results if before[i] != after[i]]}）")
@@ -268,33 +310,20 @@ class Smoke:
         self.settle(200)
 
         print("拖移快速操作")
-        a._jump(18)  # 第 19 頁：廠牌不一致
+        self.goto(18)  # 第 19 頁：廠牌不一致
         self.settle(500)
         st0 = a._row_status(18)
         x, y = self.field_xy("廠牌")
         c = a.canvas
-        c.event_generate("<ButtonPress-1>", x=x, y=y)
-        self.settle(200)
-        for dy in range(0, 90, 15):
-            c.event_generate("<B1-Motion>", x=x, y=y - dy)
-        self.settle(200)
-        self.check(bool(c.find_withtag("gesture")), "拖移時顯示四個方向的動作")
-        self.shot("gesture_up")
-        c.event_generate("<ButtonRelease-1>", x=x, y=y - 90)
-        self.settle(300)
+        self.check(self.drag_field(x, y, -90, shot="gesture_up"), "拖移時顯示四個方向的動作")
         self.check(st0 in (ui.DIFF, ui.CHECK) and a._row_status(18) == ui.FIXED, f"往上拖＝已修改（{st0} → {a._row_status(18)}）")
         self.check(not c.find_withtag("gesture"), "放開後提示消失")
-        a._jump(15)  # 第 16 頁：名稱需確認／不一致
+        self.goto(15)  # 第 16 頁：名稱需確認／不一致
         self.settle(500)
         x, y = self.field_xy("名稱")
-        c.event_generate("<ButtonPress-1>", x=x, y=y)
-        for dy in range(0, 90, 15):
-            c.event_generate("<B1-Motion>", x=x, y=y + dy)
-        c.event_generate("<ButtonRelease-1>", x=x, y=y + 90)
-        self.settle(300)
+        self.drag_field(x, y, 90)
         self.check(a._row_status(15) == ui.CONFIRMED, f"往下拖＝這個欄位無異常（{a._row_status(15)}）")
-        c.event_generate("<ButtonPress-1>", x=x, y=y)
-        c.event_generate("<ButtonRelease-1>", x=x + 5, y=y + 5)
+        self.click(c, x, y)
         self.settle(200)
         self.check(a.sel_field == "名稱", "只是點一下＝選取欄位，不做事")
 
@@ -304,27 +333,39 @@ class Smoke:
         self.check(any("這個欄位標記為無異常" in t for t in labels) and any("抽除此頁" in t for t in labels)
                    and any("更正編號" in t for t in labels), "右鍵選單有欄位、整頁、更正、抽除等動作")
         self.check(any(it and it[1] == "unmark" and it[2] for it in items), "已標記的頁可以「取消標記」")
+        tgt = next(i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK))
+        self.goto(tgt)
+        fx = next(d[2] for d in a.results[tgt][1] if d[5] != ui.OK and d[2] in a.results[tgt][0][0].boxes)
+        x, y = self.field_xy(fx)
+        err = real.right_click_pick(a, a.canvas, x, y, "整頁標記為無異常")
+        self.settle(300)
+        self.check(err is None and a._row_status(tgt) == ui.CONFIRMED,
+                   f"真的按右鍵選「整頁標記為無異常」（第 {tgt + 1} 頁：{a._row_status(tgt)}{'，' + err if err else ''}）")
 
         print("快捷鍵設定")
-        dlg = a.open_keys_dialog()
+        self.click(next(w for w in all_widgets(a) if isinstance(w, ui.ttk.Button) and w.cget("text") == "快捷鍵"))
         self.settle(400)
+        dlg = next(w for w in a.winfo_children() if isinstance(w, ui.tk.Toplevel) and hasattr(w, "key_btns"))
         self.shot("keys_dialog")
-        dlg.destroy()
-        a.keys["fixed"] = "f"
-        a._save_layout()
+        self.click(dlg.key_btns["fixed"])  # 點「已修改」的按鍵，再按 F
+        dlg.focus_force()  # Xvfb 沒有視窗管理員，點了不會自動切換焦點（Windows 會）
+        self.settle(80)
+        real.key(a, "f")
+        self.settle(200)
+        self.click(next(w for w in all_widgets(dlg) if isinstance(w, ui.ttk.Button) and w.cget("text") == "確定"))
         saved = json.loads((core.HERE / ui.LAYOUT_FILE).read_text(encoding="utf-8"))
         self.check(saved.get("keys", {}).get("fixed") == "f", "快捷鍵存進 介面設定.json")
         tgt = next(i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK))
-        a._jump(tgt)
+        self.goto(tgt)
         self.settle(300)
         self.key("f")
         self.check(a._row_status(tgt) == ui.FIXED, f"改成 F 之後按 F＝已修改（第 {tgt + 1} 頁：{a._row_status(tgt)}）")
 
         print("小視窗的審核面板：按鈕固定在底部、欄位多時可以捲動")
         self.resize(1024, 640)
-        a.enter_review()
+        self.enter_review()
         self.settle(400)
-        a._jump(12)
+        self.goto(12)
         self.settle(600)
         rp = a.review_panel
         bottom = rp.winfo_rooty() + rp.winfo_height()
@@ -334,11 +375,11 @@ class Smoke:
         self.check(inside, "審核按鈕都完整顯示在面板裡")
         self.check(a.rv_vsb.winfo_ismapped(), "欄位多的時候出現捲軸")
         self.shot("review_small_many_fields")
-        a.exit_review()
+        self.exit_review()
         self.resize(1440, 900)
 
         print("審核全部做完")
-        a.enter_review()
+        self.enter_review()
         self.settle(300)
         for _ in range(10):
             if a._pending():
@@ -346,7 +387,7 @@ class Smoke:
         self.check(a._pending() == 0, "全部處理完")
         self.check("全部處理完了" in a.lbl_rv_key.cget("text"), "審核面板顯示「全部處理完了」")
         self.shot("review_done")
-        a.exit_review()
+        self.exit_review()
         self.settle(300)
         self.check(a._view == 1, "步驟條自動換到「登錄系統」")
         self.shot("step2")

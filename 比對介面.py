@@ -26,8 +26,9 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 import 報廢比對 as core
+import 標籤 as labels
 
-VERSION = "0.3"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "0.4"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
@@ -695,6 +696,11 @@ class App(tk.Tk):
         for ev in ("<<TreeviewOpen>>", "<<TreeviewClose>>"):
             self.tree_nr.bind(ev, lambda e: self.after(10, self._remember_nr_open))
         self._nr_closed = set()  # 使用者收合的組（重新整理後維持）
+        # 標籤：獨立分頁（用清冊產生財產／物品標籤 Word）
+        f5 = ttk.Frame(left)
+        left.add(f5, text="標籤")
+        self._build_labels_tab(f5)
+        left.bind("<<NotebookTabChanged>>", lambda e: self._labels_refresh(reload=True) if self._labels_shown() else None, add="+")
 
         right = self.right_pane = ttk.Frame(pw)
         pw.add(right, minsize=420, stretch="always")
@@ -1212,6 +1218,8 @@ class App(tk.Tk):
             return
         if ld is not None and ld.key == key:
             self._show_register_state(ld, files)
+            if hasattr(self, "lb") and self._labels_shown():
+                self._labels_refresh(reload=True)
 
     def _on_focus_in(self, event):
         # 回到程式時檢查清冊有沒有換（只比對修改時間、大小，很快）
@@ -1649,6 +1657,152 @@ class App(tk.Tk):
             msg += f"\n\n有 {missing} 筆對不到標成「無法登錄」的頁（編號、分號不同，或已經取消無法登錄）。"
         messagebox.showinfo("已匯入當時單號", msg, parent=parent)
         return True
+
+    # ---------- 產生標籤（Word）
+    def _label_register(self):
+        """目前載入好的清冊；還在讀或讀不到時回傳 None。"""
+        ld = self.reg_cache.current() if hasattr(self, "reg_cache") else None
+        if ld is None or not ld.done.is_set() or ld.error is not None:
+            return None
+        return ld.value
+
+    def _form_label_items(self, register):
+        """這次需求單上的品項（依頁序、不重複；抽除的頁不算；清冊找不到的跳過）。回傳 (品項, 找不到的頁數)。"""
+        items, seen, missing = [], set(), 0
+        for idx in sorted(self.results):
+            f, _item, res, _note = self._eff(idx)[0]
+            if res == EXCLUDED or not f.ok:
+                continue
+            it = register.lookup(f.values.get("編號"), f.values.get("分號")) if register else None
+            if it is None:
+                missing += 1
+                continue
+            k = register.key(it.values.get("編號"), it.values.get("分號"))
+            if k not in seen:
+                seen.add(k)
+                items.append(it)
+        return items, missing
+
+    def _labels_shown(self):
+        return str(self.nb.select()) == str(self.lb["frame"])
+
+    def _build_labels_tab(self, tab):
+        """標籤分頁：選保管單位／保管人（和原「產生文件」程式相同），選紙張，產生 Word。"""
+        frm = ttk.Frame(tab, padding=(14, 12))
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="產生財產／物品標籤", font=(UI_FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(frm, style="Sub.TLabel", wraplength=520, justify="left",
+                  text="用清冊資料產生 Word 標籤，A4 一頁 27 張（3 欄 × 9 列），版面和原「產生文件」程式相同。"
+                  ).pack(anchor="w", pady=(2, 10))
+        lb = self.lb = dict(frame=tab, units=[], keepers=[], reg=None, form_items=[], missing=0)
+        lb["var_src"] = var_src = tk.StringVar(value="filter")
+        lb["var_unit"], lb["var_keeper"] = var_unit, var_keeper = tk.StringVar(), tk.StringVar()
+        lb["var_paper"] = var_paper = tk.StringVar(value=labels.PAPERS[0])
+        box = ttk.Frame(frm)
+        box.pack(fill="x")
+        ttk.Label(box, text="要印哪些", font=(UI_FONT, 10, "bold")).grid(row=0, column=0, sticky="nw", padx=(0, 14))
+        lb["rb_filter"] = ttk.Radiobutton(box, text="依保管單位／保管人（清冊中現存的品項）", value="filter", variable=var_src)
+        lb["rb_filter"].grid(row=0, column=1, columnspan=2, sticky="w")
+        ttk.Label(box, text="保管單位").grid(row=1, column=1, sticky="w", padx=(22, 8), pady=2)
+        lb["cb_unit"] = cb_unit = ttk.Combobox(box, textvariable=var_unit, width=26)
+        cb_unit.grid(row=1, column=2, sticky="w", pady=2)
+        ttk.Label(box, text="保管人").grid(row=2, column=1, sticky="w", padx=(22, 8), pady=2)
+        lb["cb_keeper"] = cb_keeper = ttk.Combobox(box, textvariable=var_keeper, width=26)
+        cb_keeper.grid(row=2, column=2, sticky="w", pady=2)
+        ttk.Label(box, style="Sub.TLabel", text="可以只填一個；打幾個字會列出符合的").grid(row=3, column=2, sticky="w")
+        lb["rb_forms"] = ttk.Radiobutton(box, text="這次需求單上的品項", value="forms", variable=var_src)
+        lb["rb_forms"].grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 0))
+        lb["lbl_forms"] = ttk.Label(box, style="Sub.TLabel", text="")
+        lb["lbl_forms"].grid(row=5, column=1, columnspan=2, sticky="w", padx=(22, 0))
+        ttk.Label(box, text="紙張", font=(UI_FONT, 10, "bold")).grid(row=6, column=0, sticky="nw", padx=(0, 14), pady=(12, 0))
+        pp = ttk.Frame(box)
+        pp.grid(row=6, column=1, columnspan=2, sticky="w", pady=(12, 0))
+        lb["rb_paper"] = {}
+        for p in labels.PAPERS:
+            lb["rb_paper"][p] = ttk.Radiobutton(pp, text=p, value=p, variable=var_paper)
+            lb["rb_paper"][p].pack(side="left", padx=(0, 16))
+        ttk.Label(box, style="Sub.TLabel", text="專用標籤紙：不印格線；白紙：印格線，印出來自己剪").grid(row=7, column=1, columnspan=2, sticky="w")
+
+        def typed(cb, key):
+            t = cb.get().strip()
+            allv = lb[key]
+            cb.configure(values=[v for v in allv if t in v] if t else allv)
+            var_src.set("filter")
+            self._labels_refresh()
+        cb_unit.bind("<KeyRelease>", lambda e: typed(cb_unit, "units"))
+        cb_keeper.bind("<KeyRelease>", lambda e: typed(cb_keeper, "keepers"))
+        for cb in (cb_unit, cb_keeper):
+            cb.bind("<<ComboboxSelected>>", lambda e: (var_src.set("filter"), self._labels_refresh()))
+        var_src.trace_add("write", lambda *a: self._labels_refresh())
+        lb["lbl_n"] = ttk.Label(frm, text="", font=(UI_FONT, 11, "bold"))
+        lb["lbl_n"].pack(anchor="w", pady=(14, 0))
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(10, 0))
+        lb["btn_go"] = ttk.Button(b, text="產生 Word 標籤…", style="Accent.TButton", command=self.make_labels)
+        lb["btn_go"].pack(side="left")
+
+    def _labels_refresh(self, reload=False):
+        """重新算要印幾張；reload：清冊或比對結果可能換了，重讀保管單位／保管人清單。"""
+        lb = self.lb
+        if reload or lb["reg"] is None:
+            reg = lb["reg"] = self._label_register()
+            lb["units"] = sorted({it.values.get("保管單位", "") for it in reg.items} - {""}) if reg else []
+            lb["keepers"] = sorted({it.values.get("保管人", "") for it in reg.items} - {""}) if reg else []
+            lb["cb_unit"].configure(values=lb["units"])
+            lb["cb_keeper"].configure(values=lb["keepers"])
+            lb["form_items"], lb["missing"] = self._form_label_items(reg) if reg and self.results else ([], 0)
+            n = len(lb["form_items"])
+            lb["rb_forms"].configure(state="normal" if n else "disabled",
+                                     text=f"這次需求單上的品項（{n} 筆）" if n else "這次需求單上的品項（比對完才有）")
+            lb["lbl_forms"].configure(text=f"另有 {lb['missing']} 頁在清冊找不到，不會印" if lb["missing"] else "")
+            if not n and lb["var_src"].get() == "forms":
+                lb["var_src"].set("filter")
+        its = self._labels_chosen()
+        if lb["reg"] is None:
+            txt, color = "清冊還沒載入好（看步驟 1 的「清冊：已載入 N 筆」）", RED
+        elif its:
+            txt, color = f"共 {len(its)} 張標籤，{(len(its) + labels.PER_PAGE - 1) // labels.PER_PAGE} 頁", TEXT
+        elif lb["var_src"].get() == "filter" and not (lb["var_unit"].get().strip() or lb["var_keeper"].get().strip()):
+            txt, color = "請選擇保管單位或保管人", TEXT2
+        else:
+            txt, color = "沒有符合的品項（保管單位、保管人要和清冊上完全相同）", RED
+        lb["lbl_n"].configure(text=txt, foreground=color)
+        lb["btn_go"].configure(state="normal" if its else "disabled")
+
+    def _labels_chosen(self):
+        lb = self.lb
+        reg = lb["reg"]
+        if reg is None:
+            return []
+        if lb["var_src"].get() == "forms":
+            return lb["form_items"]
+        u, k = lb["var_unit"].get().strip(), lb["var_keeper"].get().strip()
+        if not u and not k:
+            return []
+        return [it for it in reg.items if (not u or it.values.get("保管單位", "") == u)
+                and (not k or it.values.get("保管人", "") == k) and "減損" not in it.status]
+
+    def make_labels(self):
+        its = self._labels_chosen()
+        if not its:
+            return
+        name = f"標籤_{time.strftime('%Y%m%d_%H%M%S')}.docx"
+        path = filedialog.asksaveasfilename(title="儲存標籤", defaultextension=".docx", initialdir=str(core.HERE),
+                                            initialfile=name, filetypes=[("Word 文件", "*.docx")])
+        if not path:
+            return
+        try:
+            labels.save([labels.from_register_item(it) for it in its], path, self.lb["var_paper"].get())
+        except PermissionError:
+            messagebox.showerror("存不了", "檔案可能正在 Word 裡開著，請關掉後再按一次。")
+            return
+        self.last_labels = Path(path)
+        self.lb["lbl_n"].configure(text=f"已存成 {Path(path).name}（{len(its)} 張）", foreground=GREEN)
+        messagebox.showinfo("已產生標籤", f"已存成 {Path(path).name}（{len(its)} 張）。\n\n{labels.NOTICE}")
+        try:
+            os.startfile(path)
+        except Exception:
+            pass
 
     def _dialog(self, title):
         dlg = tk.Toplevel(self)
@@ -2614,6 +2768,7 @@ class App(tk.Tk):
         ttk.Button(b, text="取消", command=dlg.destroy, takefocus=0).pack(side="right", padx=6)
         show()
         self._keys_dlg = dlg
+        dlg.key_btns = btns  # 測試用
         return dlg
 
     def _refresh_key_labels(self):

@@ -212,6 +212,12 @@ REGISTER_COLUMNS = {
     "購置日期": ["購置日期"],
     "入帳日期": ["入帳日期"],
 }
+# 不比對、只拿來印標籤的欄位
+REGISTER_EXTRA = {
+    "保管單位": ["保管單位"],
+    "保管人": ["保管人"],
+    "可報廢日期": ["可報廢日期"],
+}
 HEADER_SCAN_ROWS = 10
 
 
@@ -274,7 +280,7 @@ def read_register(path: Path) -> list[RegisterItem]:
                 header = heads
                 kind = "財產" if "財產編號" in heads else "物品"
                 cols = {}
-                for fname, names in REGISTER_COLUMNS.items():
+                for fname, names in {**REGISTER_COLUMNS, **REGISTER_EXTRA}.items():
                     for n in names:
                         if n in heads:
                             cols[fname] = heads.index(n)

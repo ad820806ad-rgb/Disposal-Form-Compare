@@ -10,15 +10,15 @@ def r1(u):
     app = u.app
     section("記住版面")
     u.select(2)
-    app.toggle_notreg()
-    app.update()
+    u.click(app.btn_notreg)
     check(app.chips["無法登錄"].winfo_ismapped(), "有無法登錄時顯示統計")
-    app._toggle_folders()
-    app.update()
+    u.click(app.btn_folders)
     check(app.folder_grid.winfo_ismapped(), "資料夾設定展開")
-    app.pw.sash_place(0, int(app.pw.winfo_width() * 0.30), 0)
-    app.vp.sash_place(0, 0, int(app.vp.winfo_height() * 0.70))
-    app.update()
+    # 真的用滑鼠拖分隔線
+    sx, sy = app.pw.sash_coord(0)
+    u.drag(app.pw, sx + 2, app.pw.winfo_height() // 2, int(app.pw.winfo_width() * 0.30) - sx, 0)
+    vx, vy = app.vp.sash_coord(0)
+    u.drag(app.vp, app.vp.winfo_width() // 2, vy + 2, 0, int(app.vp.winfo_height() * 0.60) - vy)
     app._save_layout()  # 關程式時會做的事（_on_close）
     data = json.loads((core.HERE / u.ui.LAYOUT_FILE).read_text(encoding="utf-8"))
     check(data, "關掉時存了版面設定", data)
@@ -31,6 +31,7 @@ u2 = UI.__new__(UI)  # 同一個工作資料夾再開一次（不清掉版面設
 u2.__dict__.update(u.__dict__)
 u2.app = u.ui.App()
 u2.app.report_callback_exception = u2._exc
+u2._front()
 
 
 def r2(u):
@@ -39,9 +40,9 @@ def r2(u):
     lr = app.pw.sash_coord(0)[0] / app.pw.winfo_width()
     tb = app.vp.sash_coord(0)[1] / app.vp.winfo_height()
     check(abs(lr - 0.30) < 0.03, "重開後左右比例沿用", f"{lr:.2f}")
-    check(abs(tb - 0.70) < 0.03, "重開後上下比例沿用", f"{tb:.2f}")
+    check(abs(tb - 0.60) < 0.03, "重開後上下比例沿用", f"{tb:.2f}")
     check(app.folder_grid.winfo_ismapped(), "資料夾設定維持展開")
-    app._toggle_folders()
+    u.click(app.btn_folders)
     section("1280×760 小視窗")
     app.state("normal")
     app.geometry("1280x760+0+0")
@@ -57,8 +58,7 @@ def small(u):
         right = b.winfo_rootx() + b.winfo_width()
         check(b.winfo_ismapped() and right <= app.winfo_rootx() + app.winfo_width(), f"「{b.cget('text')}」看得到")
     for i, c in enumerate(app.panels):  # 每一步的面板切過去看，按鈕都在面板裡
-        app._view_step(i)
-        app.update()
+        u.step(i)
         for b in c["btns"].winfo_children():
             if not b.winfo_manager():  # 「開始審核」只在有待處理時出現
                 continue

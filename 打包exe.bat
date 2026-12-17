@@ -10,7 +10,7 @@ if not exist ".venv\Scripts\python.exe" (
 if exist "發佈" rmdir /s /q "發佈"
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --log-level WARN ^
   --name "報廢需求單比對" --icon "%~dp0icon.ico" --add-data "%~dp0icon.ico;." ^
-  --collect-all winrt --hidden-import "報廢比對" --paths . ^
+  --collect-all winrt --collect-data docx --hidden-import "報廢比對" --hidden-import "標籤" --paths . ^
   --workpath build --specpath build --distpath "發佈" 比對介面.py
 if errorlevel 1 (
     echo 打包失敗
