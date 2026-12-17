@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import OrderedDict
 import tkinter as tk
 import tkinter.font  # noqa: F401  （tk.font 需要先匯入）
 from pathlib import Path
@@ -28,7 +29,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 import 報廢比對 as core
 import 標籤 as labels
 
-VERSION = "0.5"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "0.6"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
@@ -162,7 +163,17 @@ class Tooltip:
                  justify="left", padx=6, pady=3).pack()
 
 
+_FONTS = {}
+
+
 def _font(size):
+    """預覽圖上的字（同一個大小只載入一次）。"""
+    if size not in _FONTS:
+        _FONTS[size] = _load_font(size)
+    return _FONTS[size]
+
+
+def _load_font(size):
     for name in ("msjh.ttc", "msjhbd.ttc", "mingliu.ttc"):
         try:
             return ImageFont.truetype(name, size)
@@ -367,8 +378,10 @@ class App(tk.Tk):
         self._row_order = []    # 需求單清單所有列（含檔名列）依原本順序；篩選時用來排回去
         self._filter = None     # 只顯示這個結果（點上方統計數字）；None＝全部
         self._resize_job = None
-        self.font_tag = _font(20)
-        self.font_banner = _font(40)
+        # 預覽圖快取：縮放好的頁面底圖 (idx, 圖, 寬度) → RGBA；換頁、選欄位、標記時只重畫上面的框
+        self._base_cache, self._base_lock = OrderedDict(), threading.Lock()
+        self._prefetch_job, self._canvas_w = None, 0
+        self._img_item = None
 
         self._problem_pages = set()  # 這次結果裡曾經是待處理的頁（W 可以回到剛處理過的）
         self._size, self._adapt_job, self._compact = None, None, False
@@ -732,7 +745,7 @@ class App(tk.Tk):
         self.canvas.configure(yscrollcommand=sb.set, xscrollcommand=self.hsb.set)
         sb.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.canvas.bind("<Configure>", lambda e: self._schedule_render())
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
         self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-e.delta // 120 * 3, "units"))
         self.canvas.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(-e.delta // 120 * 3, "units"))
         self.canvas.bind("<Control-MouseWheel>", self._on_zoom_wheel)
@@ -1222,6 +1235,9 @@ class App(tk.Tk):
         return sorted(f for f in p.iterdir() if f.suffix.lower() in exts and not f.name.startswith("~$"))
 
     def _refresh_counts_of_inputs(self):
+        # 資料夾檔案數只在這裡數（換資料夾、回到程式時），步驟面板更新時直接用，不用每次讀磁碟
+        self._n_files = {"ledger": len(self._pdfs(self.var_ledger.get())),
+                         "reg": len(self._pdfs(self.var_register.get(), core.REGISTER_EXTS))}
         for var, lbl in ((self.var_forms, self.lbl_forms_n), (self.var_ledger, self.lbl_ledger_n)):
             n = len(self._pdfs(var.get()))
             lbl.configure(text=f"{n} 個 PDF", foreground=TEXT if n else RED)
@@ -1275,7 +1291,7 @@ class App(tk.Tk):
     def _on_focus_in(self, event):
         # 回到程式時檢查清冊有沒有換（只比對修改時間、大小，很快）
         if event.widget is self and not self._running():
-            self._preload_register()
+            self._refresh_counts_of_inputs()  # 也會檢查清冊（_preload_register）
 
     # ---------- 步驟
     def _pending(self):
@@ -1284,8 +1300,8 @@ class App(tk.Tk):
     def _update_cards(self):
         running = self._running()
         have = self.final is not None
-        n_ledger = len(self._pdfs(self.var_ledger.get()))
-        n_reg = len(self._pdfs(self.var_register.get(), core.REGISTER_EXTS))
+        nf = getattr(self, "_n_files", None) or {}
+        n_ledger, n_reg = nf.get("ledger", 0), nf.get("reg", 0)
         effs = [row for row, _ in self._all_eff()]
         active = sum(1 for r in effs if r[2] not in SKIPPED)
         pending = sum(1 for r in effs if r[2] in (DIFF, CHECK))
@@ -2471,7 +2487,7 @@ class App(tk.Tk):
         self.sel_field = self.tree_f.item(sel[0], "values")[0] if sel else None
         self._update_action_buttons()
         self._update_crop()
-        self._render()
+        self._render_soon()
         from_canvas, self._field_from_canvas = self._field_from_canvas, False
         if self.sel_field and self.shown in self.results and not from_canvas:  # 把該欄位捲到畫面中間
             self._center_pending = False
@@ -2518,7 +2534,7 @@ class App(tk.Tk):
         self._page_spinner(idx in self.raw_pages)
         self._update_action_buttons()
         self._update_crop()
-        self._render()
+        self._render_soon()
 
     def _set_note(self, text):
         """預覽標題下的說明：最多約兩行（完整內容在下面欄位表的「說明」，滑鼠停著也看得到）。"""
@@ -2535,13 +2551,74 @@ class App(tk.Tk):
             self.after_cancel(self._resize_job)
         self._resize_job = self.after(80, self._render)
 
+    def _on_canvas_resize(self, e):
+        """預覽區變寬變窄才要重畫（下面按鈕出現、消失只改高度，不用重畫）。"""
+        if e.width != self._canvas_w:
+            self._canvas_w = e.width
+            self._schedule_render()
+
+    BASE_CACHE_MAX = 12  # 快取幾頁縮好的底圖（一頁約 5 MB）
+
+    def _base_image(self, key, img, cw):
+        """縮放好的頁面底圖（RGBA）。有快取就直接用；放大用 BILINEAR（快），縮小用 LANCZOS（清楚）。"""
+        k = (key, id(img), cw)
+        with self._base_lock:
+            hit = self._base_cache.get(k)
+            if hit is not None and hit[0] is img:  # 存著原圖：id 被別的圖重用時不會拿錯
+                self._base_cache.move_to_end(k)
+                return hit[1]
+        z = cw / img.shape[1]
+        im = Image.fromarray(img).resize((cw, max(1, int(img.shape[0] * z))), Image.BILINEAR if z > 1 else Image.LANCZOS)
+        im = im.convert("RGBA")
+        with self._base_lock:
+            self._base_cache[k] = (img, im)
+            while len(self._base_cache) > self.BASE_CACHE_MAX:
+                self._base_cache.popitem(last=False)
+        return im
+
+    def _prefetch(self):
+        """背景先把接下來可能看的頁（前後一頁、下一筆待處理）縮好，換頁時不用等。"""
+        self._prefetch_job = None
+        if self.shown not in self.results:
+            return
+        cw = self._display_width(self.results[self.shown][0][0].preview)
+        if not cw:
+            return
+        listed = [int(i) for i in self.tree.get_children() if i.isdigit()]
+        want = []
+        if self.shown in listed:
+            k = listed.index(self.shown)
+            want += listed[k + 1:k + 2] + listed[max(0, k - 1):k]
+        nxt = next((i for i in sorted(self.results) if i > self.shown and self._row_status(i) in (DIFF, CHECK)), None)
+        if nxt is not None:
+            want.append(nxt)
+        jobs = [(i, self.results[i][0][0].preview) for i in dict.fromkeys(want) if i in self.results]
+        jobs = [(i, img) for i, img in jobs if img is not None]
+        if jobs:
+            threading.Thread(target=lambda: [self._base_image(i, img, cw) for i, img in jobs], daemon=True).start()
+
+    def _display_width(self, img):
+        if img is None:
+            return 0
+        fit = max(200, self.canvas.winfo_width() - 4)
+        return int(min(fit * self._uzoom, MAX_PREVIEW_PX))
+
     def _show_placeholder(self, text=None):
         self.canvas.delete("all")
+        self._img_item = None
         self.canvas.create_text(20, 20, anchor="nw", fill=TEXT2, font=(UI_FONT, 12), text=text or
                                 "按上方的「開始檢查」或「開始比對」後，這裡會顯示正在辨識的頁面，\n並用顏色標出讀到的欄位與比對結果。")
         self._img_h = 0
 
+    def _render_soon(self):
+        """等這一輪事件處理完再畫一次（換頁接著自動選欄位時，只畫一次）。"""
+        if getattr(self, "_render_idle", None) is None:
+            self._render_idle = self.after_idle(self._render)
+
     def _render(self):
+        if getattr(self, "_render_idle", None) is not None:
+            self.after_cancel(self._render_idle)
+        self._render_idle = None
         self._resize_job = None
         idx = self.shown
         if idx is None:
@@ -2559,19 +2636,22 @@ class App(tk.Tk):
         if img is None:  # 辨識失敗、連影像都轉不出來
             self._show_placeholder("這一頁沒有預覽圖（掃描檔可能有問題），請看下方的說明。")
             return
-        fit = max(200, self.canvas.winfo_width() - 4)
-        cw = int(min(fit * self._uzoom, MAX_PREVIEW_PX))
-        self._zoom = cw / img.shape[1]
-        base = Image.fromarray(img).convert("RGBA")
+        cw = self._display_width(img)
+        self._zoom = z = cw / img.shape[1]
+        base = self._base_image(idx, img, cw)
         over = Image.new("RGBA", base.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(over)
+        # 框和字直接畫在顯示大小上（不用每次縮放整張圖）
+        k = scale * z
+        px = lambda v: max(1, round(v * z))
+        font_tag, font_banner = _font(max(9, round(20 * z))), _font(max(12, round(40 * z)))
         if page_res in SKIPPED:  # 已抽除／無法登錄：整頁變淡、蓋上字樣，不畫欄位框
             boxes = {}
             banner = ("已抽除（不列入比對）", (120, 120, 120, 220)) if page_res == EXCLUDED else \
                 ("系統無法登錄（不列入比對）", (91, 74, 138, 220))
             d.rectangle([0, 0, *base.size], fill=(255, 255, 255, 150))
-            d.rectangle([0, 0, base.size[0], 70], fill=banner[1])
-            d.text((20, 12), banner[0], fill=(255, 255, 255, 255), font=self.font_banner)
+            d.rectangle([0, 0, base.size[0], px(70)], fill=banner[1])
+            d.text((px(20), px(12)), banner[0], fill=(255, 255, 255, 255), font=font_banner)
         for fname, (lab, val) in boxes.items():
             if fname not in field_res:
                 # 沒有比對對象的欄位（減損單、清冊都找不到）：用灰色框只標出讀到的位置
@@ -2580,22 +2660,25 @@ class App(tk.Tk):
                 r = field_res.get(fname, page_res)
                 rgb, tag = BOX_RGB[r], f"{fname}　{r}"
             sel = fname == self.sel_field
-            lx, ly, lw, lh = (v * scale for v in lab)
-            d.rectangle([lx, ly, lx + lw, ly + lh], outline=(240, 150, 40, 220), width=2)
-            x, y, w, h = (v * scale for v in val)
-            d.rectangle([x, y, x + w, y + h], fill=rgb + (110 if sel else 70,), outline=rgb + (255,), width=6 if sel else 3)
-            tw = d.textlength(tag, font=self.font_tag)
-            d.rectangle([x, y - 26, x + tw + 10, y], fill=rgb + (235,))
-            d.text((x + 5, y - 25), tag, fill=(255, 255, 255, 255), font=self.font_tag)
+            lx, ly, lw, lh = (v * k for v in lab)
+            d.rectangle([lx, ly, lx + lw, ly + lh], outline=(240, 150, 40, 220), width=px(2))
+            x, y, w, h = (v * k for v in val)
+            d.rectangle([x, y, x + w, y + h], fill=rgb + (110 if sel else 70,), outline=rgb + (255,), width=px(6 if sel else 3))
+            tw = d.textlength(tag, font=font_tag)
+            d.rectangle([x, y - px(26), x + tw + px(10), y], fill=rgb + (235,))
+            d.text((x + px(5), y - px(25)), tag, fill=(255, 255, 255, 255), font=font_tag)
         if running:
-            d.rectangle([0, 0, base.size[0], 70], fill=(47, 111, 214, 200))
-            d.text((20, 12), "辨識中…", fill=(255, 255, 255, 255), font=self.font_banner)
-        out = Image.alpha_composite(base, over).convert("RGB")
-        # 放大時用 BILINEAR（快，滾輪縮放才跟得上）；縮小用 LANCZOS（清楚）
-        out = out.resize((cw, int(out.size[1] * self._zoom)), Image.BILINEAR if self._zoom > 1 else Image.LANCZOS)
-        self._photo = ImageTk.PhotoImage(out)
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw", image=self._photo)
+            d.rectangle([0, 0, base.size[0], px(70)], fill=(47, 111, 214, 200))
+            d.text((px(20), px(12)), "辨識中…", fill=(255, 255, 255, 255), font=font_banner)
+        out = Image.alpha_composite(base, over)
+        # 同樣大小就沿用同一張 PhotoImage、同一個畫布物件（比每次建新的快）
+        if self._photo is not None and self._img_item is not None and \
+                (self._photo.width(), self._photo.height()) == out.size:
+            self._photo.paste(out)
+        else:
+            self._photo = ImageTk.PhotoImage(out)
+            self.canvas.delete("all")
+            self._img_item = self.canvas.create_image(0, 0, anchor="nw", image=self._photo)
         self._img_w, self._img_h = out.size
         self.canvas.configure(scrollregion=(0, 0, out.size[0], out.size[1]))
         zoomed = self._uzoom != 1.0
@@ -2608,6 +2691,8 @@ class App(tk.Tk):
             self._center_pending = False
             self._center_on_problem()
         self._draw_gesture()  # 拖移中重畫了預覽：提示也要畫回去
+        if idx in self.results and self._prefetch_job is None:
+            self._prefetch_job = self.after(150, self._prefetch)
 
     # ---------- 預覽縮放、點選欄位
     def _on_zoom_wheel(self, e):
@@ -3048,7 +3133,15 @@ class App(tk.Tk):
         h, w = img.shape[:2]
         avail = max(200, self.tree_f.winfo_width() - 130)
         s = min(CROP_MAX_H / h, avail / w, 1.5)
-        im = Image.fromarray(img).resize((max(1, int(w * s)), max(1, int(h * s))), Image.LANCZOS)
+        size = (max(1, int(w * s)), max(1, int(h * s)))
+        cache = self.__dict__.setdefault("_crop_cache", OrderedDict())
+        hit = cache.get((id(img), size))
+        im = hit[1] if hit is not None and hit[0] is img else None
+        if im is None:
+            im = Image.fromarray(img).resize(size, Image.LANCZOS)
+            cache[(id(img), size)] = (img, im)
+            while len(cache) > 60:
+                cache.popitem(last=False)
         self._crop_photo = ImageTk.PhotoImage(im)
         self.lbl_crop_img.configure(image=self._crop_photo)
         self.lbl_crop_title.configure(text=f"{self.sel_field}\n掃描原圖")
