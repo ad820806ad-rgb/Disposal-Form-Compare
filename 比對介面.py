@@ -30,7 +30,7 @@ import 報廢比對 as core
 import 柔和主題 as soft
 import 標籤 as labels
 
-VERSION = "0.8"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "0.9"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG)
