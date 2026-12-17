@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows 主控台預設不是 UTF-8
+
 HERE = Path(__file__).resolve().parent
 version = re.search(r'^VERSION = "([^"]+)"', (HERE / "比對介面.py").read_text(encoding="utf-8"), re.M).group(1)
 lines = (HERE / "使用說明.txt").read_text(encoding="utf-8").splitlines()
