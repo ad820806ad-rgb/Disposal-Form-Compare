@@ -379,6 +379,10 @@ class App(tk.Tk):
         self.sel_field = None
         self.total = 0
         self.file_pages = {}  # 這次掃描每個檔案的總頁數（標題「第 102 / 250 頁」）
+        try:  # 開程式前就在剪貼簿裡的舊結果不算「剛複製的」，切回程式時不問
+            self._clip_seen = hash(self.clipboard_get())
+        except tk.TclError:
+            self._clip_seen = None
         self.done_pages = 0
         self.t0 = None
         self.report = None
