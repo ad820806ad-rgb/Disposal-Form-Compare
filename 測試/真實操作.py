@@ -173,7 +173,13 @@ def click_at(app, sx, sy, button=1, mods=(), double=False, ms=150):
     try:
         for _ in range(2 if double else 1):
             _down(button)
-            pump(app, 20)
+            if button == 3:
+                # 右鍵：按下和放開都送出去之後才讓程式處理。Windows 的右鍵選單在「按下」時就開始並卡住主執行緒，
+                # 若先處理按下，放開要等選單關掉才送得出去：選單開著時系統以為右鍵還按著，點選單項目會點不到
+                # （選單關掉、點擊落到後面的清單）。這就是 Windows 回歸測試 03 偶爾失敗的原因。
+                time.sleep(0.02)
+            else:
+                pump(app, 20)
             _up(button)
             pump(app, 20)
     finally:
