@@ -74,8 +74,8 @@ STEPS = [
     ("第一輪檢查", "辨識、和清冊比對", "辨識需求單，和清冊比對。填錯的先改紙本；已報廢過的標「無法登錄」。"),
     ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
     ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的殘值處理清冊單號，查完貼回來。"),
-    ("下載殘值處理清冊", "放進殘值處理清冊資料夾", "從財產系統下載物品殘值處理清冊 PDF，放進殘值處理清冊資料夾。"),
-    ("第二輪比對", "殘值處理清冊和已登錄的對", "確認殘值處理清冊上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
+    ("下載殘值處理清冊", "放進資料夾", "從財產系統下載物品殘值處理清冊 PDF，放進殘值處理清冊資料夾。"),
+    ("第二輪比對", "和已登錄的品項對", "確認殘值處理清冊上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
 ]
 
 
@@ -141,6 +141,11 @@ CROP_MAX_H = 110                # 欄位放大圖最高幾像素
 LAYOUT_FILE = "介面設定.json"  # 分隔線位置、資料夾設定有沒有展開
 # 欄位表排序：有問題的排前面
 FIELD_ORDER = {DIFF: 0, CHECK: 1, CONFIRMED: 2, FIXED: 2, OK: 3}
+
+
+def _short_name(name, n=28):
+    """太長的檔名中間用「…」省略（完整路徑在提示裡）。"""
+    return name if len(name) <= n else name[:n - 10] + "…" + name[-9:]
 
 
 class Tooltip:
@@ -574,8 +579,13 @@ class App(tk.Tk):
         self.gestures = dict(GESTURE_DEFAULT)
         self.gestures.update({d: a for d, a in (self._layout.get("gestures") or {}).items()
                               if d in GESTURE_DEFAULT and a in GESTURE_ACTIONS})
-        self.var_forms = tk.StringVar(value=str(core.HERE / "需求單掃描"))
-        self.var_register = tk.StringVar(value=str(core.HERE / "清冊"))
+        # 需求單掃描、清冊：一次處理一個檔案（按「選擇檔案…」選）。沒選過時是預設資料夾（資料夾裡的檔案全部用）
+        last = self._layout.get("inputs") or {}
+        def _last(key, folder):
+            f = last.get(key)
+            return f if f and Path(f).is_file() else str(core.HERE / folder)
+        self.var_forms = tk.StringVar(value=_last("forms", "需求單掃描"))
+        self.var_register = tk.StringVar(value=_last("register", "清冊"))
         self.var_ledger = tk.StringVar(value=str(core.HERE / "殘值處理清冊"))
 
         # 上方：程式名稱、步驟條、資料夾設定（白色標題列）
@@ -617,8 +627,8 @@ class App(tk.Tk):
         self._fold_row.pack(fill="x")
         # 資料夾路徑（很少改）：按「資料夾」才展開
         self.folder_grid = ttk.Frame(self, padding=(20, 8, 20, 0))
-        self._path_row(self.folder_grid, 0, "需求單掃描資料夾", self.var_forms)
-        self._path_row(self.folder_grid, 1, "清冊資料夾", self.var_register)
+        self._path_row(self.folder_grid, 0, "需求單掃描檔", self.var_forms, kind="forms")
+        self._path_row(self.folder_grid, 1, "清冊檔", self.var_register, kind="register")
         self._path_row(self.folder_grid, 2, "殘值處理清冊資料夾", self.var_ledger)
         self.folder_grid.columnconfigure(1, weight=1)
 
@@ -651,8 +661,8 @@ class App(tk.Tk):
                 nxt.pack(side="right", padx=(10, 0))
             self.panels.append(dict(frame=p, info=info, status=stl, btns=btns, desc=dsc, next=nxt))
         P = [pp["btns"] for pp in self.panels]
-        f_forms = self._folder_chip(self.panels[0]["info"], "需求單掃描", self.var_forms)
-        f_reg = self._folder_chip(self.panels[0]["info"], "清冊", self.var_register)
+        f_forms = self._folder_chip(self.panels[0]["info"], "需求單掃描", self.var_forms, kind="forms")
+        f_reg = self._folder_chip(self.panels[0]["info"], "清冊", self.var_register, kind="register")
         led = [self._folder_chip(self.panels[k]["info"], "殘值處理清冊", self.var_ledger) for k in (3, 4)]
         self.lbl_forms_n, self.lbl_register_n, self.lbl_ledger_n = f_forms, f_reg, _Multi(*led)  # 起步卡建好後也會更新那邊
         self.btn_round1 = ttk.Button(P[0], text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
@@ -968,8 +978,8 @@ class App(tk.Tk):
         tk.Label(box, text="開始之前", bg=SURFACE, font=(UI_FONT, 17, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
         tk.Label(box, text="照順序做這三件事，程式會辨識需求單並和清冊比對。", bg=SURFACE, fg=TEXT2
                  ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 16))
-        rows = (("把需求單掃描成 PDF，放進「需求單掃描」資料夾（一頁一張需求單）", self.var_forms),
-                ("把財產系統匯出的清冊 Excel，放進「清冊」資料夾", self.var_register))
+        rows = (("選擇需求單掃描的 PDF（一頁一張需求單）", "forms"),
+                ("選擇財產系統匯出的清冊 Excel（財產或物品，這次處理的那一種）", "register"))
         self._sc_n = []
         for k, (text, var) in enumerate(rows):
             r = 2 + k
@@ -981,7 +991,9 @@ class App(tk.Tk):
             n = tk.Label(box, text="", bg=SURFACE, font=(UI_FONT, 10, "bold"), anchor="w")
             n.grid(row=r, column=2, sticky="w", padx=(16, 16))
             self._sc_n.append(n)
-            ttk.Button(box, text="開啟資料夾", command=lambda v=var: self._open_folder(v)).grid(row=r, column=3, sticky="e")
+            b = ttk.Button(box, text="選擇檔案…", command=lambda k=var: self._choose_file(k))
+            b.grid(row=r, column=3, sticky="e")
+            setattr(self, f"btn_choose_{var}", b)
         cv = tk.Canvas(box, width=28, height=28, bg=SURFACE, highlightthickness=0)
         cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
         cv.create_text(14, 14, text="3", fill="#ffffff", font=(UI_FONT, 10, "bold"))
@@ -990,7 +1002,8 @@ class App(tk.Tk):
                  ).grid(row=4, column=1, columnspan=2, sticky="w", pady=(14, 0))
         self.btn_start = ttk.Button(box, text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
         self.btn_start.grid(row=4, column=3, sticky="e", pady=(14, 0))
-        tk.Label(box, text="資料夾放在別的地方：按右上「資料夾」設定。", bg=SURFACE, fg=TEXT2
+        tk.Label(box, text="選過的檔案下次打開會記住；檔案放在程式旁的「需求單掃描」「清冊」資料夾時，選檔案會先開那裡。",
+                 bg=SURFACE, fg=TEXT2
                  ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(18, 0))
         # 檔案數同時顯示在起步卡和步驟面板
         self.lbl_forms_n = _Multi(self.lbl_forms_n, self._sc_n[0])
@@ -1012,25 +1025,47 @@ class App(tk.Tk):
             self.pw.pack(fill="both", expand=True, padx=20, pady=(12, 16))
             self.after(50, self._restore_sashes)  # 起步卡時清單、預覽沒排版，分隔線重新放
 
-    def _path_row(self, parent, r, label, var):
+    def _path_row(self, parent, r, label, var, kind=None):
         ttk.Label(parent, text=label).grid(row=r, column=0, sticky="w", pady=1)
         ttk.Entry(parent, textvariable=var).grid(row=r, column=1, sticky="ew", padx=8, pady=1)
         var.trace_add("write", lambda *a: self._refresh_counts_of_inputs())
         ttk.Button(parent, text="瀏覽…", width=7,
-                   command=lambda: self._browse(var)).grid(row=r, column=2, pady=1)
+                   command=lambda: self._choose_file(kind) if kind else self._browse(var)).grid(row=r, column=2, pady=1)
         ttk.Button(parent, text="開啟", width=5,
                    command=lambda: self._open_folder(var)).grid(row=r, column=3, pady=1, padx=(4, 0))
 
-    def _folder_chip(self, parent, name, var):
-        """資料夾摘要：「名稱：N 個檔案」。滑鼠停著顯示完整路徑，點一下開啟資料夾。回傳顯示檔案數的標籤。"""
+    def _folder_chip(self, parent, name, var, kind=None):
+        """摘要：「名稱：檔名」或「名稱：N 個檔案」。滑鼠停著顯示完整路徑。
+        kind（需求單掃描、清冊）：點一下選別的檔案；其他：點一下開啟資料夾。回傳顯示檔案數的標籤。"""
         box = tk.Frame(parent, bg=SURFACE)
         box.pack(side="left", padx=(0, 22), before=parent.winfo_children()[0])
         tk.Label(box, text=name + "：", bg=SURFACE, fg=TEXT2).pack(side="left")
         n = tk.Label(box, text="", bg=SURFACE, cursor="hand2")
         n.pack(side="left")
-        n.bind("<Button-1>", lambda e: self._open_folder(var))
-        Tooltip(n, lambda: f"{var.get()}\n（點一下開啟資料夾；要換資料夾請按右上「資料夾」）")
+        if kind:
+            n.bind("<Button-1>", lambda e: self._choose_file(kind))
+            Tooltip(n, lambda: f"{var.get()}\n（點一下換一個檔案）")
+        else:
+            n.bind("<Button-1>", lambda e: self._open_folder(var))
+            Tooltip(n, lambda: f"{var.get()}\n（點一下開啟資料夾；要換資料夾請按右上「資料夾」）")
         return n
+
+    def _choose_file(self, kind):
+        """選這次要處理的需求單掃描 PDF 或清冊 Excel（一次一個），記住下次打開沿用。"""
+        var, folder, title, types = {
+            "forms": (self.var_forms, "需求單掃描", "選擇需求單掃描檔（PDF）", [("PDF", "*.pdf")]),
+            "register": (self.var_register, "清冊", "選擇清冊（Excel）",
+                         [("Excel", " ".join("*" + e for e in core.REGISTER_EXTS))]),
+        }[kind]
+        cur = Path(var.get())
+        start = cur.parent if cur.is_file() else cur if cur.is_dir() else core.HERE / folder
+        f = filedialog.askopenfilename(parent=self, title=title, initialdir=str(start), filetypes=types)
+        if not f:
+            return False
+        var.set(str(Path(f)))
+        self._layout.setdefault("inputs", {})[kind] = str(Path(f))
+        self._save_layout()
+        return True
 
     def _toggle_folders(self):
         if self.folder_grid.winfo_ismapped():
@@ -1347,7 +1382,7 @@ class App(tk.Tk):
                     self._layout.get("split_v", 0.55),
                     "fields_open": self._fields_open,
                     "folders_open": bool(self.folder_grid.winfo_ismapped()),
-                    "keys": self.keys, "gestures": self.gestures}
+                    "keys": self.keys, "gestures": self.gestures, "inputs": self._layout.get("inputs") or {}}
             (core.HERE / LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         except (OSError, tk.TclError):
             pass  # 記不住位置不影響使用
@@ -1389,6 +1424,8 @@ class App(tk.Tk):
 
     def _pdfs(self, folder, exts=(".pdf",)):
         p = Path(folder)
+        if p.is_file():  # 選了單一個檔案
+            return [p] if p.suffix.lower() in exts else []
         if not p.is_dir():
             return []
         return sorted(f for f in p.iterdir() if f.suffix.lower() in exts and not f.name.startswith("~$"))
@@ -1398,8 +1435,13 @@ class App(tk.Tk):
         self._n_files = {"ledger": len(self._pdfs(self.var_ledger.get())),
                          "reg": len(self._pdfs(self.var_register.get(), core.REGISTER_EXTS))}
         for var, lbl in ((self.var_forms, self.lbl_forms_n), (self.var_ledger, self.lbl_ledger_n)):
-            n = len(self._pdfs(var.get()))
-            lbl.configure(text=f"{n} 個 PDF", foreground=TEXT if n else RED)
+            fs = self._pdfs(var.get())
+            if Path(var.get()).is_file():
+                lbl.configure(text=_short_name(fs[0].name) if fs else "不是 PDF", foreground=TEXT if fs else RED)
+            elif var is self.var_forms and not fs:
+                lbl.configure(text="還沒選檔案", foreground=RED)
+            else:
+                lbl.configure(text=f"{len(fs)} 個 PDF", foreground=TEXT if fs else RED)
         self._preload_register()
         if hasattr(self, "panels"):
             self._update_cards()
@@ -1424,14 +1466,15 @@ class App(tk.Tk):
 
     def _show_register_state(self, ld, files):
         n = len(files)
+        what = _short_name(files[0].name) if n == 1 and Path(self.var_register.get()).is_file() else f"{n} 個 Excel"
         if not n:
-            text, color = "沒有清冊", RED
+            text, color = "還沒選檔案", RED
         elif ld is None or not ld.done.is_set():
-            text, color = f"{n} 個 Excel，載入中…", TEXT2
+            text, color = f"{what}，載入中…", TEXT2
         elif ld.error is not None:
-            text, color = f"{n} 個 Excel，讀取失敗", RED
+            text, color = f"{what}，讀取失敗", RED
         else:
-            text, color = f"{n} 個 Excel，已載入 {len(ld.value or []):,} 筆", GREEN
+            text, color = f"{what}，已載入 {len(ld.value or []):,} 筆", GREEN
         self.lbl_register_n.configure(text=text, foreground=color)
 
     def _on_register_loaded(self, key, error):
@@ -1662,14 +1705,15 @@ class App(tk.Tk):
 
     # ---------- 動作
     def start(self, first_round: bool):
+        if not self._pdfs(self.var_forms.get()) and not self._choose_file("forms"):  # 還沒選：直接開選檔視窗
+            return
+        if first_round and not self._pdfs(self.var_register.get(), core.REGISTER_EXTS) \
+                and not self._choose_file("register"):
+            return
         forms = self._pdfs(self.var_forms.get())
         register = self._pdfs(self.var_register.get(), core.REGISTER_EXTS)
         ledger = [] if first_round else self._pdfs(self.var_ledger.get())
-        if not forms:
-            messagebox.showwarning("缺少檔案", "「需求單掃描」資料夾內沒有 PDF。")
-            return
-        if first_round and not register:
-            messagebox.showwarning("缺少清冊", "第一輪檢查要和清冊比對，請把系統匯出的財產或物品清冊 Excel 放進「清冊」資料夾。")
+        if not forms or (first_round and not register):
             return
         if not first_round and not ledger:
             messagebox.showwarning("缺少殘值處理清冊", "請先從財產系統下載物品殘值處理清冊 PDF，放進「殘值處理清冊」資料夾。")
