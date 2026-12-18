@@ -84,6 +84,21 @@ def s3(u):
     app.start(True)  # 選檔視窗按取消
     eq(len(picked), n + 1, "跳出選需求單的視窗")
     eq(len(app.results), 3, "按取消就不開始")
+    section("一次只讀一種清冊")
+    reg_dir = u.w / "清冊"
+    shutil.copy(next(reg_dir.iterdir()), reg_dir / "另一種清冊.xlsx")  # 資料夾裡財產、物品清冊都在
+    app.var_forms.set(str(other / "這次的需求單.pdf"))
+    app.var_register.set(str(reg_dir))
+    u.wait(lambda: "請選一個" in app._sc_n[1].cget("text"), s4, "清冊資料夾有兩個")
+
+
+def s4(u):
+    has(app._sc_n[1].cget("text"), "資料夾裡有 2 個清冊，請選一個", "資料夾裡有兩個清冊：不讀，要先選一個")
+    eq(app._register_files(), [], "不會兩個一起讀")
+    n = len(picked)
+    app.start(True)
+    eq(len(picked), n + 1, "按開始檢查直接跳出選清冊的視窗")
+    has(picked[-1], "清冊", "選清冊")
     u.close()
 
 

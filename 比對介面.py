@@ -1617,10 +1617,20 @@ class App(tk.Tk):
             return []
         return sorted(f for f in p.iterdir() if f.suffix.lower() in exts and not f.name.startswith("~$"))
 
+    def _register_files(self):
+        """這次用的清冊：一次只讀一種（一個檔案）。選了檔案就是那個；還沒選、資料夾裡剛好一個也可以；
+        資料夾裡有好幾個（例如財產、物品清冊都在）就不讀，要先選一個。"""
+        fs = self._pdfs(self.var_register.get(), core.REGISTER_EXTS)
+        return fs if len(fs) == 1 else []
+
+    def _register_many(self):
+        p = Path(self.var_register.get())
+        return 0 if p.is_file() else len(self._pdfs(p, core.REGISTER_EXTS))
+
     def _refresh_counts_of_inputs(self):
         # 資料夾檔案數只在這裡數（換資料夾、回到程式時），步驟面板更新時直接用，不用每次讀磁碟
         self._n_files = {"ledger": len(self._pdfs(self.var_ledger.get())),
-                         "reg": len(self._pdfs(self.var_register.get(), core.REGISTER_EXTS))}
+                         "reg": len(self._register_files())}
         for var, lbl in ((self.var_forms, self.lbl_forms_n), (self.var_ledger, self.lbl_ledger_n)):
             fs = self._pdfs(var.get())
             if Path(var.get()).is_file():
@@ -1647,15 +1657,16 @@ class App(tk.Tk):
 
     def _do_preload_register(self):
         self._reg_after = None
-        files = self._pdfs(self.var_register.get(), core.REGISTER_EXTS)
+        files = self._register_files()
         ld = self.reg_cache.preload(files)
         self._show_register_state(ld, files)
 
     def _show_register_state(self, ld, files):
         n = len(files)
-        what = _short_name(files[0].name) if n == 1 and Path(self.var_register.get()).is_file() else f"{n} 個 Excel"
+        what = _short_name(files[0].name) if n == 1 else f"{n} 個 Excel"
         if not n:
-            text, color = "還沒選檔案", RED
+            many = self._register_many()
+            text, color = (f"資料夾裡有 {many} 個清冊，請選一個" if many > 1 else "還沒選檔案"), RED
         elif ld is None or not ld.done.is_set():
             text, color = f"{what}，載入中…", TEXT2
         elif ld.error is not None:
@@ -1666,7 +1677,7 @@ class App(tk.Tk):
 
     def _on_register_loaded(self, key, error):
         ld = self.reg_cache.current()
-        files = self._pdfs(self.var_register.get(), core.REGISTER_EXTS)
+        files = self._register_files()
         if ld is None and error is not None and RegisterCache.signature(files) == key:
             self.lbl_register_n.configure(text=f"{len(files)} 個 Excel，讀取失敗", foreground=RED)
             if not self._running():  # 比對中的錯誤由比對那邊顯示
@@ -1901,11 +1912,11 @@ class App(tk.Tk):
     def start(self, first_round: bool):
         if not self._pdfs(self.var_forms.get()) and not self._choose_file("forms"):  # 還沒選：直接開選檔視窗
             return
-        if first_round and not self._pdfs(self.var_register.get(), core.REGISTER_EXTS) \
+        if first_round and not self._register_files() \
                 and not self._choose_file("register"):
             return
         forms = self._pdfs(self.var_forms.get())
-        register = self._pdfs(self.var_register.get(), core.REGISTER_EXTS)
+        register = self._register_files()
         ledger = [] if first_round else self._pdfs(self.var_ledger.get())
         if not forms or (first_round and not register):
             return
