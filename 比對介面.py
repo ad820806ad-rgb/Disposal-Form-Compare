@@ -31,7 +31,7 @@ import 柔和主題 as soft
 import 標籤 as labels
 import 排序引導 as sorter
 
-VERSION = "1.2"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.3"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED)
@@ -78,6 +78,31 @@ STEPS = [
     ("下載殘值處理清冊", "放進資料夾", "從財產系統下載物品殘值處理清冊 PDF，放進殘值處理清冊資料夾。"),
     ("第二輪比對", "和已登錄的品項對", "確認殘值處理清冊上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
 ]
+
+# 每一步的小步驟（點上方的步驟，下面的面板列出 a、b、c…）
+SUBSTEPS = [
+    ["選需求單掃描 PDF、清冊 Excel（起步卡或點檔名換）",
+     "按「開始檢查」，等辨識、比對完",
+     "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」",
+     "系統登錄不了（之前報廢過）的按「無法登錄」"],
+    ["按「複製登錄清單」",
+     "到「物品帳務異動登錄」建好減損異動單，點書籤按「從剪貼簿貼上」，選處理方式",
+     "明細按「新增」→ 書籤按「開始批次登錄」→ 做完按「複製結果」",
+     "回到程式按「是」匯入登錄結果（或按「貼上登錄結果…」）"],
+    ["按「複製/貼上查詢清單…」",
+     "到「物品管理 › 異動單列表（入帳/取消入帳）」，點書籤按「從剪貼簿貼上」→「開始查詢」",
+     "查完按書籤的「複製結果」，回到程式匯入"],
+    ["從財產系統下載物品殘值處理清冊 PDF",
+     "按「開啟殘值處理清冊資料夾」，把 PDF 放進去"],
+    ["按「開始比對」",
+     "按「開始審核」：已登錄卻不在殘值處理清冊上的是不一致；名稱、單價、日期和清冊不同是需確認（次要）",
+     "按「紙本排序…」，照殘值處理清冊的順序排紙本",
+     "按「開啟報表」看結果"],
+]
+
+
+def substeps_text(i):
+    return "\n".join(f"{chr(ord('a') + k)}. {t}" for k, t in enumerate(SUBSTEPS[i]))
 
 
 # 可自訂快捷鍵的動作：(名稱, 預設鍵)。設定存在 介面設定.json
@@ -684,9 +709,9 @@ class App(tk.Tk):
             p = tk.Frame(card, bg=SURFACE, padx=22, pady=14)
             left = tk.Frame(p, bg=SURFACE)
             left.pack(side="left", fill="x", expand=True)
-            # 步驟名稱已經在上面的步驟條（藍色），這裡只放一句說明
-            dsc = tk.Label(left, text=desc, bg=SURFACE, fg=TEXT, justify="left", anchor="w", wraplength=700,
-                           font=(UI_FONT, 11))
+            # 步驟名稱已經在上面的步驟條（藍色），這裡列出這一步的小步驟 a、b、c…
+            dsc = tk.Label(left, text=substeps_text(i), bg=SURFACE, fg=TEXT, justify="left", anchor="w",
+                           wraplength=700, font=(UI_FONT, 10))
             dsc.pack(anchor="w")
             info = tk.Frame(left, bg=SURFACE)
             info.pack(anchor="w", pady=(6, 0))
