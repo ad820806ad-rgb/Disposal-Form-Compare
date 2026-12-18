@@ -130,6 +130,12 @@ def dpi_aware():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+        try:
+            # 關掉測試程式自己的輸入法（只影響這個測試行程，不改系統設定）：
+            # 注音在中文模式時，送出的 1、2、4 會變成ㄅ、ㄉ、ˋ，數字打不進去
+            ctypes.windll.imm32.ImmDisableIME(ctypes.c_ulong(0xFFFFFFFF).value)
+        except Exception:
+            pass
 
 
 def pump(app, ms=120):

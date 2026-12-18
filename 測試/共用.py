@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import faulthandler
 import os
 import shutil
@@ -184,15 +185,32 @@ class UI:
 
     def _front(self):
         """視窗放到最上層、固定位置，真的滑鼠才點得到。"""
+        self.window(1440, 880)
         a = self.app
+        a.attributes("-topmost", True)
+        a.lift()
+        a.update()
+
+    def window(self, w, h):
+        """把視窗設成 w×h（100% 縮放時的大小）。螢幕縮放 150% 時放大成 1.5 倍，
+        和平常看到的版面一樣；螢幕放不下就最大化（平常開程式就是最大化）。回傳是否最大化。"""
+        a = self.app
+        s = a.winfo_fpixels("1i") / 96 if WIN else 1.0
+        W, H = round(w * s), round(h * s)
+        if WIN:
+            rc = (ctypes.c_long * 4)()
+            ctypes.windll.user32.SystemParametersInfoW(0x30, 0, rc, 0)  # 工作區（不含工作列）
+            if W > rc[2] - rc[0] or H + round(40 * s) > rc[3] - rc[1]:  # 加上標題列放不下
+                a.state("zoomed")
+                a.update()
+                return True
         try:
             a.state("normal")
         except Exception:
             pass
-        a.geometry("1440x880+0+0")
-        a.attributes("-topmost", True)
-        a.lift()
+        a.geometry(f"{W}x{H}+0+0")
         a.update()
+        return False
 
     # 執行
     def _exc(self, typ, val, tb):
