@@ -7,6 +7,7 @@
      &hiddencb=1  暫存後核取方塊只是藏起來＋停用
      &codemode=sel|dbl|all  選編號視窗的點選方式
      &stuck=000002,000005  這些分號勾不上
+     &lookup=1&autotest=3  查當時單號（&noxhr=1 不送請求、&tab=0 停在未入帳分頁）
      &autotest=1  報廢批次登錄（見最下面）；&autotest=2 貼上移動單清單應被拒絕
      結果寫在 #result -->
 <style>body{font:14px sans-serif;margin:16px}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #ccc;padding:3px 6px}
@@ -93,6 +94,19 @@ th{background:#eee}.box{border:1px solid #999;padding:8px;margin:8px 0}.row{disp
   <div id="scrapErr" class="Mui-error" style="color:#c92a2a"></div>
 </div>
 
+<!-- &lookup=1：物品異動單列表頁（查當時單號用，依偵察結果）。主畫面，不是跳出視窗；一列一張異動單 -->
+<div id="lookPage" class="box" style="display:none">
+  <div class="row"><button type="button" role="tab" id="tab0" aria-selected="false" onclick="setTab(0)">未入帳異動單</button>
+    <button type="button" role="tab" id="tab1" aria-selected="true" class="Mui-selected" onclick="setTab(1)">入帳/取消入帳</button></div>
+  <div class="row"><span>案名</span><input name="master.caseName"></div>
+  <div class="row"><span>物品編號/物品名稱</span><button type="button" onclick="openPick('財產編號')">請選擇</button>
+    <span>分號</span><input name="master.ppCodeSemStart" maxlength="7"> - <input name="master.ppCodeSemEnd" maxlength="7"></div>
+  <div class="row"><span>管理機關 XXXXXXXXXX</span><button type="button">較少條件</button>
+    <button type="button" onclick="lookClear()">清除</button> <button type="submit" onclick="lookSearch();return false">搜尋</button></div>
+  <div id="lookCond" style="color:#555"></div>
+  <div class="row">第 1 / 1 頁，每頁 10 筆</div>
+  <table id="docs"><thead><tr><th>管理機關</th><th>異動單號</th><th>案名</th><th>異動類別</th><th>入帳日期</th><th>操作</th></tr></thead><tbody></tbody></table>
+</div>
 <pre id="result"></pre>
 <script>
 var Q = new URLSearchParams(location.search), FULL = Q.get('full') === '1', KEEP = Q.get('keep') === '1';
@@ -403,6 +417,55 @@ if (Q.get('kind') === 'goods') {
   document.title = '模擬物品移動頁（假資料）';
 }
 
+
+/* ---- &lookup=1：物品異動單列表頁（假資料）。搜尋送一個真的 XHR（讀這個檔），回來才顯示結果；&noxhr=1 改用 setTimeout ---- */
+var LOOKUP = Q.get('lookup') === '1', NOXHR = Q.get('noxhr') === '1', lookN = 0;
+/* 編號|分號 → 異動單 [單號, 類別, 入帳日期, 案名]（假資料） */
+var LOOKDOCS = {
+  '501030101B|834': [['A1130001', '減損', '113/05/02', '113年度第一批報廢']],
+  '501030101B|835': [['A1130001', '減損', '113/05/02', '113年度第一批報廢']],            /* 和 834 同一張單：結果一模一樣 */
+  '3140101-03|7': [['B1100003', '移動', '110/01/05', '調撥'], ['A1120009', '減損', '112/03/04', '112年度報廢']],
+  '3140101-03|9': [['B1100004', '移動', '110/02/01']],
+  '3140101-03|10': []
+};
+function setTab(i) {
+  ['tab0', 'tab1'].forEach(function (id, k) {
+    var b = document.getElementById(id); b.setAttribute('aria-selected', k === i ? 'true' : 'false'); b.className = k === i ? 'Mui-selected' : '';
+  });
+}
+function lookSem() { var p = document.getElementById('lookPage'); return [p.querySelector('[name$="CodeSemStart"]'), p.querySelector('[name$="CodeSemEnd"]')]; }
+function lookClear() { cond = {}; lookSem().forEach(function (e) { e.value = ''; }); document.getElementById('lookCond').textContent = ''; }
+function lookRender() {
+  var s = lookSem(), a = +s[0].value || 0, z = +s[1].value || 0, codes = (cond['財產編號'] || []).map(function (o) { return o.split(' ')[0]; });
+  var seen = {}, rows = [];
+  Object.keys(LOOKDOCS).forEach(function (k) {
+    var c = k.split('|')[0], sub = +k.split('|')[1];
+    if (codes.length && codes.indexOf(c) < 0) { return; }
+    if ((a && sub < a) || (z && sub > z)) { return; }
+    LOOKDOCS[k].forEach(function (d) { if (!seen[d[0]]) { seen[d[0]] = 1; rows.push(d); } });
+  });
+  lookN++;
+  document.getElementById('lookCond').textContent = '搜尋 ' + lookN + ' 次：' + codes.join(',') + ' ' + s[0].value + '-' + s[1].value;
+  document.querySelector('#docs tbody').innerHTML = rows.map(function (d) {
+    return '<tr><td>XXXXXXXXXX</td><td>' + d[0] + '</td><td>' + (d[3] || '報廢案') + '</td><td>' + d[1] + '</td><td>' + d[2] + '</td><td>' +
+      ['製作報表', '查看', '入帳', '產製匯入易物網資料'].map(function (x) { return '<button type="button" aria-label="' + x + '" onclick="alert(\'不應該被按到：' + x + '\')"></button>'; }).join('') +
+      '</td></tr>';
+  }).join('');
+}
+function lookSearch() {
+  document.querySelector('#docs tbody').innerHTML = '';  /* 像真實系統：查詢中先清空 */
+  if (NOXHR) { setTimeout(lookRender, 400); return; }
+  var x = new XMLHttpRequest();
+  x.open('GET', location.href.split('?')[0]);
+  x.onloadend = function () { setTimeout(lookRender, 0); };
+  x.send();
+}
+if (LOOKUP) {
+  document.getElementById('addDlg').style.display = 'none';
+  document.getElementById('lookPage').style.display = '';
+  if (Q.get('tab') === '0') { setTab(0); }
+}
+
 function runBookmarklet() {
   var s = document.createElement('script');
   /* ?src=min：壓縮版；?src=其他檔名：直接載入那個檔（例如比較舊版） */
@@ -430,6 +493,16 @@ function bsnap(label) {
 /* &autotest=1：貼上清單 → 沒填處理方式應提示 → 填處理方式 → 開始 → 再跑一次（不應重做）→ 複製結果。
    &dm=…：處理方式（預設「銷毀」）；&manual=1：處理方式「報廢品」找不到，模擬使用者手動選「02 變賣」，後面的批次應直接用它；
    &wrongkind=1：清單類別和頁面不同（應停下來） */
+/* 書籤的清單框改了（＝貼上）：書籤會自動檢查清單（已經沒有「檢查清單」按鈕） */
+function edited(p) { p.querySelector('[data-r="bin"]').dispatchEvent(new Event('change', { bubbles: true })); }
+/* 處理方式是下拉選單：選項裡沒有的值（測試用的「報廢品」）先加一個選項再選，並通知書籤 */
+function setSel(el, v) {
+  if (el.tagName === 'SELECT' && !Array.prototype.some.call(el.options, function (o) { return o.value === v; })) {
+    var o = document.createElement('option'); o.value = v; o.textContent = v; el.appendChild(o);
+  }
+  el.value = v;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
 if (Q.get('autotest') === '1') {
   try { sessionStorage.clear(); } catch (e) { }
   var goods = Q.get('kind') === 'goods', lk = (goods ? '物品' : '財產');
@@ -454,9 +527,9 @@ if (Q.get('autotest') === '1') {
   runBookmarklet().onload = function () {
     var p = panel();
     p.querySelector('[data-r="bin"]').value = STEXT;
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('沒填處理方式：MSG: ' + msg());
-    p.querySelector('[data-r="dm"]').value = DM;
+    setSel(p.querySelector('[data-r="dm"]'), DM);
     var tRun = Date.now();
     p.querySelector('[data-a="brun"]').click();
     whenIdle(function () {
@@ -475,19 +548,47 @@ if (Q.get('autotest') === '1') {
   };
 }
 /* &autotest=2：貼上移動單的清單（工具格式、紙本批次格式）應被拒絕 */
+
+/* &autotest=3（配 &lookup=1）：查當時單號。&tab=0：停在未入帳分頁（應提示切換） */
+if (Q.get('autotest') === '3') {
+  try { sessionStorage.clear(); } catch (e) { }
+  var LTEXT = Q.get('btext') || ['#PTOOL查減損單號', '3140101-03 7,9-10', '501030101B 834-835', '9999999-99 1'].join('\n');
+  runBookmarklet().onload = function () {
+    var p = panel();
+    p.querySelector('[data-r="bin"]').value = LTEXT;
+    edited(p);
+    out.push('讀取後：標題=' + p.querySelector('[data-r="title"]').textContent + '  按鈕=' + p.querySelector('[data-r="brun"]').textContent +
+      '  處理方式欄看得到=' + (p.querySelector('[data-r="dmrow"]').style.display !== 'none'), 'MSG: ' + msg());
+    var t0 = Date.now();
+    p.querySelector('[data-a="brun"]').click();
+    whenIdle(function () {
+      out.push('第一次用時（測試頁量的）: ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒；搜尋次數=' + lookN,
+        'MSG: ' + msg(), 'BLIST: ' + p.querySelector('[data-r="blist"]').innerText);
+      var n1 = lookN;
+      p.querySelector('[data-a="brun"]').click();
+      whenIdle(function () {
+        out.push('== 第二次（不應重查）搜尋次數增加=' + (lookN - n1));
+        p.querySelector('[data-a="bcopy"]').click();
+        out.push('== 複製結果', p.querySelector('[data-r="bout"]').value, 'MSG: ' + msg());
+        finish();
+      });
+    });
+  };
+}
+
 if (Q.get('autotest') === '2') {
   try { sessionStorage.clear(); } catch (e) { }
   runBookmarklet().onload = function () {
     var p = panel();
-    p.querySelector('[data-r="dm"]').value = '銷毀';
+    setSel(p.querySelector('[data-r="dm"]'), '銷毀');
     p.querySelector('[data-r="bin"]').value = LIST;
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('移動單清單：MSG: ' + msg());
     p.querySelector('[data-r="bin"]').value = '3140101-03 1-3 第二大隊 王大明';
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('紙本移動格式：MSG: ' + msg());
     p.querySelector('[data-r="bin"]').value = '3140101-03 1-3\n3140101-03 0000007';
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('自己打的（沒有標題行）：MSG: ' + msg(), 'BLIST: ' + p.querySelector('[data-r="blist"]').innerText);
     finish();
   };

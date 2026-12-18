@@ -28,3 +28,8 @@ build/
 # Office / LibreOffice lock files
 ~$*
 .~lock.*#
+smoke_shots/
+
+# Test outputs (測試/跑全部測試.bat)
+測試/輸出/
+錯字對照表.json
