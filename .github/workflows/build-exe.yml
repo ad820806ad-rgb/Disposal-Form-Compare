@@ -83,12 +83,12 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-      - name: 暫時診斷：連跑 02 03 四次
+      - name: 暫時診斷：連跑 02 03 八次
         continue-on-error: true
         env:
           TEST_OCR: fixture
         run: |
-          for ($i = 1; $i -le 4; $i++) {
+          for ($i = 1; $i -le 8; $i++) {
             python 測試/跑全部測試.py 02 03
             Get-Content -Encoding UTF8 測試/輸出/測試紀錄.txt | Select-String -Pattern "右鍵|✘|實際|失敗" | ForEach-Object { $_.Line }
           }
