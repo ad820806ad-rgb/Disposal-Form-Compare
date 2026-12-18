@@ -361,9 +361,16 @@ class UI:
 
     def right_click_row(self, idx, label):
         """在清單第 idx 頁按右鍵，選含 label 的選單項目。"""
-        x, y = self.row_xy(self.app.tree, str(idx))
-        err = real.right_click_pick(self.app, self.app.tree, x, y, label)
+        tv = self.app.tree
+        x, y = self.row_xy(tv, str(idx))
+        real.pick_log.clear()
+        real.pick_log.append(("target", idx, x, y, tv.winfo_rootx(), tv.winfo_rooty(), round(time.time(), 2)))
+        err = real.right_click_pick(self.app, tv, x, y, label)
+        info = dict(選取=tv.selection(), 顯示=self.app.shown, 紀錄=list(real.pick_log),
+                    現在列位置=tv.bbox(str(idx)), 清單位置=(tv.winfo_rootx(), tv.winfo_rooty()))
+        print(f"      [右鍵] {label}：{info}", flush=True)
         check(err is None, f"右鍵選單選「{label}」", err)
+        check(tv.selection() == (str(idx),) or str(idx) in tv.selection(), f"右鍵點在第 {idx} 列上", info)
 
     def dialogs(self):
         return [w for w in self.app.winfo_children() if isinstance(w, self.ui.tk.Toplevel) and w.winfo_exists()]

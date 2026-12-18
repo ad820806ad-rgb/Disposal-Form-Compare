@@ -257,6 +257,7 @@ def _press_raw(name):
 
 
 _pick = {}
+pick_log = []  # 右鍵選單每一步的紀錄（測試失敗時印出來查原因）
 
 
 def _patch_menus():
@@ -271,6 +272,8 @@ def _patch_menus():
             try:
                 idx = menu_index(self, label)
                 n = menu_steps(self, idx)
+                pick_log.append(("popup", x, y, idx, self.entrycget(idx, "label"), self.entrycget(idx, "state"),
+                                 round(time.time(), 2)))
             except AssertionError as e:
                 _pick["error"] = str(e)
                 idx, n = None, 0
@@ -343,7 +346,10 @@ def _choose(idx, n, state):
                 rc = wintypes.RECT()
                 if hmenu and _u32.GetMenuItemRect(None, hmenu, idx, ctypes.byref(rc)):
                     cx, cy = (rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2
-                    if _u32.WindowFromPoint(wintypes.POINT(cx, cy)) == hwnd:
+                    under = _u32.WindowFromPoint(wintypes.POINT(cx, cy))
+                    pick_log.append(("menu", hwnd, (rc.left, rc.top, rc.right, rc.bottom), under == hwnd,
+                                     round(time.time(), 2)))
+                    if under == hwnd:
                         time.sleep(0.1)  # 選單動畫跑完
                         _move(cx, cy)
                         time.sleep(0.15)
