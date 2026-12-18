@@ -29,8 +29,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 import 報廢比對 as core
 import 柔和主題 as soft
 import 標籤 as labels
+import 排序引導 as sorter
 
-VERSION = "1.1"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.2"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED)
@@ -722,6 +723,8 @@ class App(tk.Tk):
         self.btn_round2 = ttk.Button(P[4], text="▶ 開始比對", style="Accent.TButton", command=lambda: self.start(False))
         self.btn_round2.pack(side="right", padx=(8, 0))
         self.btn_review2 = ttk.Button(P[4], text="開始審核", style="Accent.TButton", command=self.enter_review)
+        self.btn_sort = ttk.Button(P[4], text="紙本排序…", command=self.open_paper_sort)
+        Tooltip(self.btn_sort, "把需求單紙本照殘值處理清冊的順序排好：程式一張一張告訴你放第幾堆")
         self._view, self._auto_cur = 0, None
 
         # 結果列：統計（點了篩選）、進度（辨識中才有進度條、停止）、報表。審核模式用步驟面板的「開始審核」進入
@@ -1006,6 +1009,8 @@ class App(tk.Tk):
         self._build_review()
         self._fit_styles()
         self.after(300, self._restore_sashes)
+        if not self._layout.get("tour_done"):  # 第一次打開：自動開始導覽
+            self.after(900, lambda: self._start_shown and not self._running() and self.start_tour())
 
     def _build_start_card(self):
         """剛打開、還沒檢查時：中間一張起步卡（放掃描檔 → 放清冊 → 開始檢查），清單和預覽等有資料才出現。"""
@@ -1044,10 +1049,135 @@ class App(tk.Tk):
         tk.Label(box, text="選過的檔案下次打開會記住；檔案放在程式旁的「需求單掃描」「清冊」資料夾時，選檔案會先開那裡。",
                  bg=SURFACE, fg=TEXT2
                  ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(18, 0))
+        self.btn_tour = ttk.Button(box, text="第一次用？看操作導覽（1 分鐘）", style="Link.TButton",
+                                   command=self.start_tour)
+        self.btn_tour.grid(row=6, column=0, columnspan=4, sticky="w", pady=(10, 0))
         # 檔案數同時顯示在起步卡和步驟面板
         self.lbl_forms_n = _Multi(self.lbl_forms_n, self._sc_n[0])
         self.lbl_register_n = _Multi(self.lbl_register_n, self._sc_n[1])
         self._start_shown = False
+
+    # ---------- 操作導覽（第一次打開自動出現；起步卡「看操作導覽」可以再看）
+    def _tour_steps(self):
+        st = lambda k: self.steps[k]["title"].master.master  # noqa: E731  步驟條上的第 k 步
+        return [
+            (self.step_bar, "五個步驟",
+             "整個流程分五步，照順序做就好。藍色圓圈是現在該做的，綠色勾勾是做完的；點步驟可以看那一步。"),
+            (self.btn_choose_forms, "① 選需求單掃描檔",
+             "把整疊報廢需求單掃描成一個 PDF（一頁一張），按這裡選它。選過的檔案下次打開會記住。"),
+            (self.btn_choose_register, "② 選清冊",
+             "選財產系統匯出的清冊 Excel（這次處理的是財產就選財產清冊，物品就選物品清冊）。"),
+            (self.btn_start, "③ 開始檢查",
+             "程式會辨識每一頁並和清冊比對。辨識完按「開始審核」：一次看一頁，填錯的先改紙本，"
+             "按 Enter（已修改）或空白鍵（整頁無異常）就跳下一筆。"),
+            (st(1), "第 2 步：登錄系統",
+             "複製登錄清單，到財產系統用「報廢登錄書籤」批次登錄；書籤複製結果後回到程式，程式會問你要不要匯入。"),
+            (st(2), "第 3 步：查當時單號",
+             "系統勾不上（減損中）和清冊上已減損的品項，用書籤查當時的殘值處理清冊單號，查完貼回來。"),
+            (st(3), "第 4、5 步：殘值處理清冊",
+             "從系統下載殘值處理清冊 PDF 放進資料夾，按「第二輪比對」，確認清冊上的品項和已登錄的相符。"),
+            (self.btn_labels, "其他",
+             "右上角可以產生財產／物品標籤、設定快捷鍵。忘記怎麼用時，起步卡的「看操作導覽」可以再看一次。"),
+        ]
+
+    def start_tour(self):
+        """操作導覽：一步一步框出畫面上的位置並說明。←／→ 或 Enter 換步，Esc 結束。"""
+        self.end_tour(save=False)
+        self._tour = dict(i=0, steps=self._tour_steps(), ring=[tk.Frame(self, bg=ACCENT) for _ in range(4)])
+        edge = self._tour["box"] = tk.Frame(self, bg=ACCENT, padx=2, pady=2)  # 藍色外框
+        box = tk.Frame(edge, bg=SURFACE, padx=18, pady=14)
+        box.pack()
+        self._tour["n"] = tk.Label(box, text="", bg=SURFACE, fg=TEXT2, font=(UI_FONT, 9))
+        self._tour["n"].pack(anchor="w")
+        self._tour["title"] = tk.Label(box, text="", bg=SURFACE, font=(UI_FONT, 13, "bold"))
+        self._tour["title"].pack(anchor="w", pady=(2, 4))
+        self._tour["text"] = tk.Label(box, text="", bg=SURFACE, fg=TEXT, wraplength=420, justify="left",
+                                      font=(UI_FONT, 10))
+        self._tour["text"].pack(anchor="w")
+        row = tk.Frame(box, bg=SURFACE)
+        row.pack(fill="x", pady=(12, 0))
+        self.btn_tour_skip = ttk.Button(row, text="略過導覽", style="Link.TButton", command=self.end_tour)
+        self.btn_tour_skip.pack(side="left")
+        self.btn_tour_next = ttk.Button(row, text="下一步 ▶", style="Accent.TButton", command=lambda: self._tour_go(1))
+        self.btn_tour_next.pack(side="right")
+        self.btn_tour_prev = ttk.Button(row, text="◀ 上一步", command=lambda: self._tour_go(-1))
+        self.btn_tour_prev.pack(side="right", padx=(0, 6))
+        self._fit_styles(box)
+        for seq, d in (("<Right>", 1), ("<Return>", 1), ("<Left>", -1)):
+            self.bind(seq, lambda e, d=d: self._tour_key(e, d), add="+")
+        self.bind("<Escape>", lambda e: self._tour_key(e, 0), add="+")
+        self._tour_show()
+
+    def _tour_on(self):
+        return bool(getattr(self, "_tour", None))
+
+    def _tour_key(self, e, d):
+        if not self._tour_on():
+            return None
+        if self._key_repeat(e):
+            return "break"
+        if d:
+            self._tour_go(d)
+        else:
+            self.end_tour()
+        return "break"
+
+    def _tour_go(self, d):
+        t = self._tour
+        i = t["i"] + d
+        if i >= len(t["steps"]):
+            return self.end_tour()
+        t["i"] = max(0, i)
+        self._tour_show()
+
+    def _tour_show(self):
+        t = self._tour
+        target, title, text = t["steps"][t["i"]]
+        n = len(t["steps"])
+        t["n"].configure(text=f"操作導覽 {t['i'] + 1} / {n}")
+        t["title"].configure(text=title)
+        t["text"].configure(text=text)
+        self.btn_tour_next.configure(text="完成 ✓" if t["i"] == n - 1 else "下一步 ▶")
+        if t["i"]:
+            self.btn_tour_prev.pack(side="right", padx=(0, 6))
+        else:
+            self.btn_tour_prev.pack_forget()
+        self.update_idletasks()
+        # 框出目標（四條藍線），說明卡放在目標下面（放不下就放上面），左右不超出視窗
+        x = target.winfo_rootx() - self.winfo_rootx()
+        y = target.winfo_rooty() - self.winfo_rooty()
+        w, h, pad, th = target.winfo_width(), target.winfo_height(), 5, 3
+        top, bot, lft, rgt = t["ring"]
+        top.place(x=x - pad, y=y - pad, width=w + 2 * pad, height=th)
+        bot.place(x=x - pad, y=y + h + pad - th, width=w + 2 * pad, height=th)
+        lft.place(x=x - pad, y=y - pad, width=th, height=h + 2 * pad)
+        rgt.place(x=x + w + pad - th, y=y - pad, width=th, height=h + 2 * pad)
+        for r in t["ring"]:
+            r.lift()
+        box = t["box"]
+        bw, bh = box.winfo_reqwidth(), box.winfo_reqheight()
+        W, H = self.winfo_width(), self.winfo_height()
+        bx = min(max(10, x + w // 2 - bw // 2), max(10, W - bw - 10))
+        by = y + h + pad + 10
+        card = self.start_card.winfo_children()[0] if self._start_shown else None
+        if card is not None and str(target).startswith(str(card)):  # 起步卡上的按鈕：說明放在卡片下面，不蓋住其他列
+            by = card.winfo_rooty() - self.winfo_rooty() + card.winfo_height() + 16
+            bx = card.winfo_rootx() - self.winfo_rootx() + (card.winfo_width() - bw) // 2
+        if by + bh > H - 10:
+            by = max(10, y - pad - 10 - bh)
+        box.place(x=bx, y=by)
+        box.lift()
+        self.btn_tour_next.focus_set()
+
+    def end_tour(self, save=True):
+        t = getattr(self, "_tour", None)
+        if t:
+            for w in (*t["ring"], t["box"]):
+                w.destroy()
+        self._tour = None
+        if save and not self._layout.get("tour_done"):
+            self._layout["tour_done"] = True
+            self._save_layout()
 
     def _show_start_card(self, on):
         if on == self._start_shown:
@@ -1257,7 +1387,11 @@ class App(tk.Tk):
         """這次按鍵要不要忽略：按住不放的自動重複（還沒放開又來一次），或 DEBOUNCE_MS 內又按同一個鍵。"""
         k = e.keysym
         now = time.monotonic()
-        held = k in self._held
+        seen = getattr(self, "_key_seen", {})
+        self._key_seen = seen
+        # 還按著：系統自動重複會一直送「按下」（間隔不到 1 秒）。超過 1 秒才又來，表示「放開」漏掉了，當成新的一次
+        held = k in self._held and now - seen.get(k, 0) < 1.1
+        seen[k] = now
         self._held.add(k)
         if held or now - self._key_last.get(k, 0) < DEBOUNCE_MS / 1000:
             return True
@@ -1434,7 +1568,8 @@ class App(tk.Tk):
                     self._layout.get("split_v", 0.55),
                     "fields_open": self._fields_open,
                     "folders_open": bool(self.folder_grid.winfo_ismapped()),
-                    "keys": self.keys, "gestures": self.gestures, "inputs": self._layout.get("inputs") or {}}
+                    "keys": self.keys, "gestures": self.gestures, "inputs": self._layout.get("inputs") or {},
+                    "tour_done": bool(self._layout.get("tour_done"))}
             (core.HERE / LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         except (OSError, tk.TclError):
             pass  # 記不住位置不影響使用
@@ -1669,6 +1804,11 @@ class App(tk.Tk):
             p["status"].configure(text=st[i], fg=RED if warn else (GREEN if "✓" in st[i] else TEXT2))
 
         can_run = "disabled" if running else "normal"
+        can_sort = have and not self.first_round and not running and bool(self.final and self.final[0])
+        if can_sort and not self.btn_sort.winfo_manager():
+            self.btn_sort.pack(side="right", padx=(8, 0))
+        elif not can_sort and self.btn_sort.winfo_manager():
+            self.btn_sort.pack_forget()
         self.btn_round1.configure(state=can_run)
         self.btn_round2.configure(state=can_run)
         ok1 = have and self.first_round and not running
@@ -2329,6 +2469,200 @@ class App(tk.Tk):
             os.startfile(path)
         except Exception:
             pass
+
+    # ---------- 紙本排序引導（照殘值處理清冊的順序）
+    def _paper_order(self):
+        """(現在由上到下＝掃描順序, 排好後由上到下＝清冊順序, 清冊上沒有的頁數)。每張紙用結果的 idx 代表。"""
+        ledger = self.final[0] or []
+        rank = {id(it): n for n, it in enumerate(ledger)}
+        scan = sorted(self.results)
+        def key(i):
+            item = self.results[i][0][1]
+            return (rank.get(id(item), len(ledger)), scan.index(i))
+        target = sorted(scan, key=key)
+        missing = sum(1 for i in scan if id(self.results[i][0][1]) not in rank)
+        return scan, target, missing
+
+    def _sheet_text(self, i):
+        f = self.results[i][0][0]
+        many = len({r[0][0].file for r in self.results.values()}) > 1  # 好幾個掃描檔時加上檔名
+        where = (f"{Path(f.file).stem} " if many else "") + self._page_label(f.file, f.page)
+        return f"{where}　{f.key if f.ok else '（沒讀到編號）'}"
+
+    def open_paper_sort(self):
+        """紙本排序引導視窗：選堆數 → 一張一張提示放第幾堆 → 每輪結束提示怎麼疊 → 排好。"""
+        if not (self.final and self.final[0] and self.results):
+            return
+        scan, target, missing = self._paper_order()
+        dlg = self._dialog("紙本排序（照殘值處理清冊）")
+        ps = self.ps = dict(dlg=dlg, scan=scan, target=target, missing=missing, plan=None, p=0, j=0)
+        frm = ps["frm"] = tk.Frame(dlg, bg=BG_APP, padx=22, pady=18)
+        frm.pack(fill="both", expand=True)
+        dlg.bind("<Right>", lambda e: self._ps_key(e, 1))
+        dlg.bind("<Return>", lambda e: self._ps_key(e, 1))
+        dlg.bind("<space>", lambda e: self._ps_key(e, 1))
+        dlg.bind("<Left>", lambda e: self._ps_key(e, -1))
+        dlg.bind("<BackSpace>", lambda e: self._ps_key(e, -1))
+        self._ps_setup()
+
+    def _ps_clear(self):
+        self._held.clear()  # 按鍵當下換畫面：放開事件會送到已經刪掉的按鈕而漏掉，先當作已放開
+        self.ps["since"] = time.monotonic()
+        for w in self.ps["frm"].winfo_children():
+            w.destroy()
+
+    def _ps_setup(self):
+        ps = self.ps
+        self._ps_clear()
+        frm, n = ps["frm"], len(ps["scan"])
+        ttk.Label(frm, text="把需求單紙本照殘值處理清冊的順序排好", font=(UI_FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(frm, style="Sub.TLabel", wraplength=520, justify="left", text=(
+            f"共 {n} 張。先把紙本照掃描的順序疊好（第 1 頁在最上面，正面朝上）。\n"
+            "接著從最上面一張一張拿，照畫面上的數字放到桌上「第幾堆」的最上面；一輪發完照提示把堆疊起來，"
+            "再發下一輪。最後一輪疊好，由上到下就是殘值處理清冊的順序。"
+            + (f"\n清冊上沒有的 {ps['missing']} 張會排在最後。" if ps["missing"] else ""))).pack(anchor="w", pady=(4, 12))
+        row = ttk.Frame(frm)
+        row.pack(anchor="w")
+        ttk.Label(row, text="桌上分幾堆：").pack(side="left")
+        ps["var_k"] = var = tk.IntVar(value=sorter.suggest_piles(n))
+        ps["spin"] = ttk.Spinbox(row, from_=2, to=16, width=4, textvariable=var, command=self._ps_hint)
+        ps["spin"].pack(side="left")
+        ps["spin"].bind("<KeyRelease>", lambda e: self._ps_hint())
+        ps["lbl_hint"] = ttk.Label(row, text="", style="Sub.TLabel")
+        ps["lbl_hint"].pack(side="left", padx=(10, 0))
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(16, 0))
+        ps["btn_go"] = ttk.Button(b, text="開始第 1 輪 ▶", style="Accent.TButton", command=self._ps_begin)
+        ps["btn_go"].pack(side="right")
+        self._ps_hint()
+        self._fit_styles(frm)
+
+    def _ps_k(self):
+        try:
+            return min(16, max(2, int(self.ps["var_k"].get())))
+        except (tk.TclError, ValueError):
+            return 2
+
+    def _ps_hint(self):
+        n, k = len(self.ps["scan"]), self._ps_k()
+        p = sorter.n_passes(n, k)
+        self.ps["lbl_hint"].configure(text=f"→ 發 {p} 輪（每輪把整疊發一次）；堆越多輪數越少")
+
+    def _ps_begin(self):
+        ps = self.ps
+        ps["k"] = self._ps_k()
+        ps["plan"] = sorter.make_plan(ps["scan"], ps["target"], ps["k"])
+        ps["p"], ps["j"] = 0, 0
+        self._ps_deal_screen()
+
+    def _ps_deal_screen(self):
+        ps = self.ps
+        self._ps_clear()
+        frm = ps["frm"]
+        ps["lbl_where"] = ttk.Label(frm, text="", style="Sub.TLabel")
+        ps["lbl_where"].pack(anchor="w")
+        ps["lbl_pile"] = tk.Label(frm, text="", bg=BG_APP, fg=ACCENT, font=(UI_FONT, 44, "bold"))
+        ps["lbl_pile"].pack(pady=(8, 2))
+        ps["lbl_sheet"] = ttk.Label(frm, text="", font=(UI_FONT, 12))
+        ps["lbl_sheet"].pack()
+        ttk.Label(frm, style="Sub.TLabel", text="（核對手上那張的頁碼、編號；Enter／空白鍵／→ 下一張，← 上一張）").pack(pady=(4, 0))
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(16, 0))
+        ps["btn_next"] = ttk.Button(b, text="放好了，下一張 ▶", style="Accent.TButton", command=lambda: self._ps_step(1))
+        ps["btn_next"].pack(side="right")
+        ps["btn_prev"] = ttk.Button(b, text="◀ 上一張", command=lambda: self._ps_step(-1))
+        ps["btn_prev"].pack(side="right", padx=(0, 6))
+        self._fit_styles(frm)
+        self._ps_show()
+
+    def _ps_show(self):
+        ps = self.ps
+        deal = ps["plan"][ps["p"]].deal
+        sheet, pile = deal[ps["j"]]
+        ps["lbl_where"].configure(text=f"第 {ps['p'] + 1} / {len(ps['plan'])} 輪　第 {ps['j'] + 1} / {len(deal)} 張"
+                                       f"　（桌上 {ps['k']} 堆，從左到右 1～{ps['k']}）")
+        ps["lbl_pile"].configure(text=f"放第 {pile + 1} 堆")
+        ps["lbl_sheet"].configure(text=self._sheet_text(sheet))
+        ps["btn_prev"].configure(state="normal" if ps["j"] or ps["p"] else "disabled")
+        ps["btn_next"].focus_set()
+
+    def _ps_key(self, e, d):
+        ps = getattr(self, "ps", None)
+        if not ps or self._key_repeat(e):  # 按住不放、連按：不連發（放開才算下一次）
+            return "break"
+        if ps.get("plan") is None or "lbl_pile" not in ps or not ps["lbl_pile"].winfo_exists():
+            # 「疊好了」：剛換到這個畫面 0.6 秒內的按鍵不算（按住 Enter 不放才不會跳過疊牌）
+            if d > 0 and ps.get("collect_btn") is not None and ps["collect_btn"].winfo_exists() \
+                    and time.monotonic() - ps.get("since", 0) > 0.6:
+                ps["collect_btn"].invoke()
+            return "break"
+        self._ps_step(d)
+        return "break"
+
+    def _ps_step(self, d):
+        ps = self.ps
+        deal = ps["plan"][ps["p"]].deal
+        j = ps["j"] + d
+        if j < 0:
+            if ps["p"] == 0:
+                return
+            ps["p"] -= 1
+            ps["j"] = len(ps["plan"][ps["p"]].deal) - 1
+            return self._ps_deal_screen()
+        if j >= len(deal):
+            return self._ps_collect_screen()
+        ps["j"] = j
+        self._ps_show()
+
+    def _ps_collect_screen(self):
+        ps = self.ps
+        self._ps_clear()
+        frm, k, last = ps["frm"], ps["k"], ps["p"] == len(ps["plan"]) - 1
+        top_first = ps["plan"][ps["p"]].top_first
+        ttk.Label(frm, text=f"第 {ps['p'] + 1} 輪發完了：把堆疊起來", font=(UI_FONT, 13, "bold")).pack(anchor="w")
+        order = (f"第 1 堆放最上面，第 2 堆放在它下面……第 {k} 堆在最下面" if top_first else
+                 f"第 {k} 堆放最上面，第 {k - 1} 堆放在它下面……第 1 堆在最下面")
+        ps["lbl_collect"] = ttk.Label(frm, text=f"每一堆整疊不要翻面、不要打散：{order}（正面朝上）。",
+                                      wraplength=520, justify="left")
+        ps["lbl_collect"].pack(anchor="w", pady=(6, 12))
+        b = ttk.Frame(frm)
+        b.pack(fill="x")
+        if last:
+            ttk.Label(frm, style="Sub.TLabel", text="疊好後，由上到下就是殘值處理清冊的順序。").pack(anchor="w")
+            ps["collect_btn"] = ttk.Button(b, text="疊好了 ✓", style="Accent.TButton", command=self._ps_done_screen)
+        else:
+            ps["collect_btn"] = ttk.Button(b, text=f"疊好了，開始第 {ps['p'] + 2} 輪 ▶", style="Accent.TButton",
+                                           command=self._ps_next_pass)
+        ps["collect_btn"].pack(side="right")
+        ttk.Button(b, text="◀ 回到這輪最後一張", command=self._ps_back_to_deal).pack(side="right", padx=(0, 6))
+        self._fit_styles(frm)
+        ps["collect_btn"].focus_set()
+
+    def _ps_back_to_deal(self):
+        self.ps["j"] = len(self.ps["plan"][self.ps["p"]].deal) - 1
+        self._ps_deal_screen()
+
+    def _ps_next_pass(self):
+        self.ps["p"] += 1
+        self.ps["j"] = 0
+        self._ps_deal_screen()
+
+    def _ps_done_screen(self):
+        ps = self.ps
+        self._ps_clear()
+        frm = ps["frm"]
+        ttk.Label(frm, text="排好了 ✓", font=(UI_FONT, 13, "bold"), foreground=GREEN).pack(anchor="w")
+        ttk.Label(frm, style="Sub.TLabel", text="由上到下應該是這個順序（可以抽幾張核對）：").pack(anchor="w", pady=(4, 6))
+        lb = ps["list"] = tk.Listbox(frm, height=12, width=56, font=(UI_FONT, 10), activestyle="none")
+        lb.pack(fill="both", expand=True)
+        n_led = len(ps["target"]) - ps["missing"]
+        for n, i in enumerate(ps["target"]):
+            lb.insert("end", f"{n + 1:>4}. {self._sheet_text(i)}" + ("　（清冊上沒有）" if n >= n_led else ""))
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(12, 0))
+        ttk.Button(b, text="關閉", command=ps["dlg"].destroy).pack(side="right")
+        ps["collect_btn"] = None
+        self._fit_styles(frm)
 
     def _dialog(self, title):
         dlg = tk.Toplevel(self)

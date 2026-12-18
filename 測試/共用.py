@@ -133,6 +133,7 @@ def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
     (w / "殘值處理清冊").mkdir()
     shutil.copy(LEDGER_PDF, w / "殘值處理清冊")
     write_register(w / "清冊", register_override)
+    (w / "介面設定.json").write_text('{"tour_done": true}', encoding="utf-8")  # 不要自動跳出操作導覽
     if not REAL_OCR:  # 不能辨識（或指定用存好的結果）：放入存好的辨識結果，程式會當成辨識過
         shutil.copytree(OCR_FIXTURE, w / core.CACHE_DIR)
     elif cache and SHARED_CACHE.exists():

@@ -3,7 +3,7 @@
 import json
 import shutil
 
-from 共用 import FORMS_PDF, HARD_PDF, UI, check, core, eq, finish, has, section
+from 共用 import FORMS_PDF, HARD_PDF, UI, check, core, eq, finish, has, real, section
 
 u = UI("13_選檔", forms=(FORMS_PDF, HARD_PDF))
 app = u.app
@@ -25,6 +25,33 @@ shutil.copy(FORMS_PDF, other / "這次的需求單.pdf")
 shutil.copy(next((u.w / "清冊").iterdir()), other / "這次的清冊.xlsx")
 
 
+def s0(u):
+    section("操作導覽")
+    check(not app._tour_on(), "導覽看過（介面設定記著）就不自動出現")
+    u.click(app.btn_tour)
+    check(app._tour_on() and app._tour["box"].winfo_ismapped(), "按「看操作導覽」出現導覽卡")
+    has(app._tour["n"].cget("text"), "1 / 8", "第 1 步")
+    check(not app.btn_tour_prev.winfo_ismapped(), "第 1 步沒有「上一步」")
+    real.key(app, "Right", ms=300)
+    has(app._tour["n"].cget("text"), "2 / 8", "按 → 下一步")
+    ring = app._tour["ring"][0]
+    tx = app.btn_choose_forms.winfo_rootx()
+    check(ring.winfo_rootx() <= tx and abs(ring.winfo_rooty() - app.btn_choose_forms.winfo_rooty()) < 10,
+          "藍框框住「選擇檔案…」", (ring.winfo_rootx(), ring.winfo_rooty(), tx, app.btn_choose_forms.winfo_rooty()))
+    u.click(app.btn_tour_prev)
+    has(app._tour["n"].cget("text"), "1 / 8", "按「上一步」")
+    for _ in range(7):
+        u.click(app.btn_tour_next)
+        u.pump(300)
+    eq(app.btn_tour_next.cget("text"), "完成 ✓", "最後一步是「完成」")
+    u.click(app.btn_tour_next)
+    check(not app._tour_on(), "按完成就關掉")
+    u.click(app.btn_tour)
+    real.key(app, "Escape", ms=200)
+    check(not app._tour_on(), "Esc 結束導覽")
+    s1(u)
+
+
 def s1(u):
     section("起步卡選檔案")
     check(app.btn_choose_forms.winfo_ismapped(), "起步卡有「選擇檔案…」")
@@ -42,6 +69,7 @@ def s1(u):
 def s2(u):
     has(app._sc_n[1].cget("text"), "這次的清冊.xlsx，已載入 3 筆", "清冊顯示檔名和筆數")
     saved = json.loads((core.HERE / ui.LAYOUT_FILE).read_text(encoding="utf-8")).get("inputs", {})
+    saved = {k: saved[k] for k in ("forms", "register")}
     eq(saved, {"forms": str(other / "這次的需求單.pdf"), "register": str(other / "這次的清冊.xlsx")}, "記在介面設定，下次沿用")
     u.start(True, s3)
 
@@ -59,5 +87,5 @@ def s3(u):
     u.close()
 
 
-u.run(s1)
+u.run(s0)
 finish()

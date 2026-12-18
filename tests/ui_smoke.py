@@ -41,6 +41,7 @@ import 真實操作 as real  # noqa: E402  真的移動滑鼠、按鍵盤（Wind
 SHOTS = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "smoke_shots")
 SHOTS.mkdir(parents=True, exist_ok=True)
 core.HERE = Path(tempfile.mkdtemp(prefix="ui_smoke_"))  # 人工確認紀錄、報表、版面設定都寫到暫存資料夾
+(core.HERE / "介面設定.json").write_text('{"tour_done": true}', encoding="utf-8")  # 不要自動跳出操作導覽
 FONTS = (["C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/mingliu.ttc",
           "C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/arial.ttf"] if WIN else
          ["/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"])
