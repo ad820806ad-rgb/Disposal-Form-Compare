@@ -956,7 +956,7 @@
         (it.docs ? ' → <b>' + esc(it.docs) + '</b>' + (it.names ? ' ' + esc(it.names) : '') + (it.date ? '（' + esc(it.date) + '）' : '') : '') +
         (it.note ? ' <span style="color:#8A5100">' + esc(it.note) + '</span>' : '') + '<br>';
     });
-    if (items.length) { html += '<span style="color:#5A6676">⬜ 待查 ⏳ 查詢中 ✅ 查到減損單 ⚠ 有單但不是減損 ❌ 查無／失敗</span>'; }
+    if (items.length) { html += '<span style="color:#5A6676">⬜ 待查 ⏳ 查詢中 ✅ 查到殘值處理清冊 ⚠ 有單但不是減損 ❌ 查無／失敗</span>'; }
     el.innerHTML = html;
   }
   /* 依清單切換畫面：查當時單號／批次登錄 */

@@ -263,7 +263,7 @@ class Smoke:
         self.check(a._pending() == 6, f"待處理 6 頁（實際 {a._pending()}）")
         self.check(a.btn_review1.winfo_ismapped(), "步驟面板有「開始審核」")
         self.check(not a.start_card.winfo_ismapped() and a.pw.winfo_ismapped(), "有結果：起步卡收起來，清單和預覽出現")
-        self.check(a.nb.tab(1, "state") == "hidden" and a.nb.tab(2, "state") == "hidden", "第一步不顯示減損單的分頁")
+        self.check(a.nb.tab(1, "state") == "hidden" and a.nb.tab(2, "state") == "hidden", "第一步不顯示殘值處理清冊的分頁")
         self.check("6" not in a.btn_next.cget("text") and "6" not in a.steps[0]["sub"].cget("text"),
                    "待處理頁數只寫在「開始審核」按鈕和統計數字")
         self.shot("list_1440")

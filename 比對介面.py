@@ -3,8 +3,8 @@
 整套報廢流程：
   ① 第一輪檢查：辨識需求單，和清冊比對（登錄系統前先找出填錯的、已報廢過的）
   ② 登錄系統：複製登錄清單給財產系統的書籤；登錄不了的把結果貼回來，標成「無法登錄」
-  ③ 下載減損單：從系統下載物品減損單 PDF，放進減損單資料夾
-  ④ 第二輪比對：和減損單、清冊比對
+  ③ 下載殘值處理清冊：從系統下載物品殘值處理清冊 PDF，放進殘值處理清冊資料夾
+  ④ 第二輪比對：和殘值處理清冊、清冊比對
 辨識結果會暫存，第二輪不用重新辨識。檢查後可把判斷錯誤的欄位或整頁標記為「已確認無誤」，
 紀錄會保存，下次執行自動沿用。全部在本機執行。
 """
@@ -73,9 +73,9 @@ UI_FONT = "Microsoft JhengHei UI"
 STEPS = [
     ("第一輪檢查", "辨識、和清冊比對", "辨識需求單，和清冊比對。填錯的先改紙本；已報廢過的標「無法登錄」。"),
     ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
-    ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的減損單號，查完貼回來。"),
-    ("下載減損單", "放進減損單資料夾", "從財產系統下載物品減損單 PDF，放進減損單資料夾。"),
-    ("第二輪比對", "減損單和已登錄的對", "確認減損單上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
+    ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的殘值處理清冊單號，查完貼回來。"),
+    ("下載殘值處理清冊", "放進殘值處理清冊資料夾", "從財產系統下載物品殘值處理清冊 PDF，放進殘值處理清冊資料夾。"),
+    ("第二輪比對", "殘值處理清冊和已登錄的對", "確認殘值處理清冊上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
 ]
 
 
@@ -122,7 +122,7 @@ class Spinner(tk.Canvas):
 
 
 class _Multi:
-    """同一個資訊顯示在好幾個地方（例如減損單資料夾的檔案數）：configure 一次全部更新。"""
+    """同一個資訊顯示在好幾個地方（例如殘值處理清冊資料夾的檔案數）：configure 一次全部更新。"""
 
     def __init__(self, *widgets):
         self.widgets = widgets
@@ -269,7 +269,7 @@ class RegisterCache:
 def worker(first_round, form_files, ledger_files, register_files, ov: core.Overrides,
            stop: threading.Event, q: queue.Queue, reg_cache: "RegisterCache | None" = None):
     """在背景執行緒跑辨識與比對；用 queue 把進度送回畫面。報表由畫面端產生（要套用人工確認）。
-    first_round=True 時不讀減損單、只和清冊比對。辨識過的掃描檔直接用暫存，不重新辨識。"""
+    first_round=True 時不讀殘值處理清冊、只和清冊比對。辨識過的掃描檔直接用暫存，不重新辨識。"""
     try:
         ledger = None
         if not first_round:
@@ -576,7 +576,7 @@ class App(tk.Tk):
                               if d in GESTURE_DEFAULT and a in GESTURE_ACTIONS})
         self.var_forms = tk.StringVar(value=str(core.HERE / "需求單掃描"))
         self.var_register = tk.StringVar(value=str(core.HERE / "清冊"))
-        self.var_ledger = tk.StringVar(value=str(core.HERE / "減損單"))
+        self.var_ledger = tk.StringVar(value=str(core.HERE / "殘值處理清冊"))
 
         # 上方：程式名稱、步驟條、資料夾設定（白色標題列）
         hdr = tk.Frame(self, bg=SURFACE)
@@ -619,7 +619,7 @@ class App(tk.Tk):
         self.folder_grid = ttk.Frame(self, padding=(20, 8, 20, 0))
         self._path_row(self.folder_grid, 0, "需求單掃描資料夾", self.var_forms)
         self._path_row(self.folder_grid, 1, "清冊資料夾", self.var_register)
-        self._path_row(self.folder_grid, 2, "減損單資料夾", self.var_ledger)
+        self._path_row(self.folder_grid, 2, "殘值處理清冊資料夾", self.var_ledger)
         self.folder_grid.columnconfigure(1, weight=1)
 
         # 目前這一步：標題、說明、需要的資料、這一步的按鈕（其他步驟的按鈕不顯示）
@@ -653,7 +653,7 @@ class App(tk.Tk):
         P = [pp["btns"] for pp in self.panels]
         f_forms = self._folder_chip(self.panels[0]["info"], "需求單掃描", self.var_forms)
         f_reg = self._folder_chip(self.panels[0]["info"], "清冊", self.var_register)
-        led = [self._folder_chip(self.panels[k]["info"], "減損單", self.var_ledger) for k in (3, 4)]
+        led = [self._folder_chip(self.panels[k]["info"], "殘值處理清冊", self.var_ledger) for k in (3, 4)]
         self.lbl_forms_n, self.lbl_register_n, self.lbl_ledger_n = f_forms, f_reg, _Multi(*led)  # 起步卡建好後也會更新那邊
         self.btn_round1 = ttk.Button(P[0], text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
         self.btn_round1.pack(side="right", padx=(8, 0))
@@ -666,8 +666,8 @@ class App(tk.Tk):
         self.btn_lookup = ttk.Button(P[2], text="複製/貼上查詢清單…", style="Accent.TButton", command=self.lookup_docs)
         self.btn_lookup.pack(side="right", padx=(8, 0))
         Tooltip(self.btn_lookup, "複製無法登錄、已減損品項的編號、分號，\n"
-                                 "用書籤到異動單列表頁查當時的減損單號，查完貼回來，寫進報表")
-        self.btn_open_ledger = ttk.Button(P[3], text="開啟減損單資料夾", style="Accent.TButton",
+                                 "用書籤到異動單列表頁查當時的殘值處理清冊單號，查完貼回來，寫進報表")
+        self.btn_open_ledger = ttk.Button(P[3], text="開啟殘值處理清冊資料夾", style="Accent.TButton",
                                           command=lambda: self._open_folder(self.var_ledger))
         self.btn_open_ledger.pack(side="right", padx=(8, 0))
         self.btn_round2 = ttk.Button(P[4], text="▶ 開始比對", style="Accent.TButton", command=lambda: self.start(False))
@@ -685,7 +685,7 @@ class App(tk.Tk):
         # 排版優先順序：統計數字 → 按鈕 → 進度文字 → 進度條（視窗窄時後面的先被壓縮）
         self.lbl_round = tk.Label(line, text="", font=(UI_FONT, 10, "bold"), fg=TEXT2)
         self.lbl_round.pack(side="left", padx=(0, 8))
-        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：減損單和已登錄的品項比對（名稱、單價、日期和清冊比，次要）")
+        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：殘值處理清冊和已登錄的品項比對（名稱、單價、日期和清冊比，次要）")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
         for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, EXCLUDED):
@@ -765,15 +765,15 @@ class App(tk.Tk):
         self.menu.add_command(label="✓ 已登錄", command=self.toggle_registered)
 
         f2 = ttk.Frame(left)
-        left.add(f2, text="減損單未對應")  # 減損單的兩個分頁只在第 3、4 步顯示（_update_cards）
+        left.add(f2, text="殘值處理清冊未對應")  # 殘值處理清冊的兩個分頁只在第 3、4 步顯示（_update_cards）
         self.tree_un = self._make_tree(
-            f2, [("file", "減損單", 150), ("page", "頁", 40), ("key", "編號-分號", 170), ("name", "名稱", 150), ("bm", "廠牌/型式", 200)])
+            f2, [("file", "殘值處理清冊", 150), ("page", "頁", 40), ("key", "編號-分號", 170), ("name", "名稱", 150), ("bm", "廠牌/型式", 200)])
         f3 = ttk.Frame(left)
-        left.add(f3, text="減損單自我檢查")
+        left.add(f3, text="殘值處理清冊自我檢查")
         self._ledger_tabs = (f2, f3)
         self.tree_self = self._make_tree(
-            f3, [("file", "減損單", 150), ("page", "頁", 40), ("key", "編號-分號", 170), ("msg", "問題", 380)])
-        # 無法登錄：依當時的減損單號＋案名分組（一張單一列，展開是那張單的需求單頁）
+            f3, [("file", "殘值處理清冊", 150), ("page", "頁", 40), ("key", "編號-分號", 170), ("msg", "問題", 380)])
+        # 無法登錄：依當時的殘值處理清冊單號＋案名分組（一張單一列，展開是那張單的需求單頁）
         f4 = ttk.Frame(left)
         left.add(f4, text="無法登錄")
         bar = ttk.Frame(f4)
@@ -792,7 +792,7 @@ class App(tk.Tk):
         self.lbl_nr.pack(fill="x", padx=(4, 0), pady=(0, 3), after=bar)
         nr = ttk.Frame(f4)
         nr.pack(fill="both", expand=True)
-        # 不用表格：每張減損單一張「卡片」垂直排（單號、案名在上，下面每頁一行），窄的時候案名自動換行
+        # 不用表格：每張殘值處理清冊一張「卡片」垂直排（單號、案名在上，下面每頁一行），窄的時候案名自動換行
         self.tree_nr = ttk.Treeview(nr, columns=(), show="tree", selectmode="extended")
         self.tree_nr.column("#0", width=300, stretch=True)
         self.tree_nr.tag_configure("group", font=(UI_FONT, 10, "bold"), background=FILL, foreground=TEXT)
@@ -897,7 +897,7 @@ class App(tk.Tk):
         self.btn_unmark.pack_forget()
         self.btn_exclude.pack_forget()
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
-        # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有減損單）的對照，各佔一半
+        # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有殘值處理清冊）的對照，各佔一半
         # 高度固定（不隨欄位內容變），換欄位、換頁時預覽圖才不會上下跳；文字太長就截斷，滑鼠停著看完整內容
         # 做法：每一塊的行數固定（標題一行、值固定列數、說明固定兩行、原圖區固定高），高度自然就不變，各平台字型都準
         self.crop_box = tk.Frame(df, bg=SURFACE)
@@ -919,7 +919,7 @@ class App(tk.Tk):
         self.cmp_rows = tk.Frame(cr, bg=FILL)
         self.cmp_rows.pack(anchor="w", fill="x", pady=(4, 0))
         self.cmp_rows.columnconfigure(1, weight=1)
-        self._cmp_cells = []  # 需求單／減損單／清冊三列，建一次重複使用（不再每次刪掉重建）
+        self._cmp_cells = []  # 需求單／殘值處理清冊／清冊三列，建一次重複使用（不再每次刪掉重建）
         for k in range(3):
             lab = tk.Label(self.cmp_rows, text="", bg=FILL, fg=TEXT2, anchor="w")
             val = tk.Label(self.cmp_rows, text="", bg=FILL, fg=TEXT, anchor="w", font=("Consolas", 12, "bold"))
@@ -941,7 +941,7 @@ class App(tk.Tk):
         self.btn_fields = ttk.Button(fb, text="", style="Link.TButton", takefocus=0, command=self.toggle_fields)
         self.btn_fields.pack(side="left")
         self.tree_f = self._make_tree(
-            df, [("field", "欄位", 110), ("form", "需求單（辨識）", 170), ("ledger", "減損單", 150), ("reg", "清冊", 150), ("res", "結果", 115), ("why", "說明", 300)],
+            df, [("field", "欄位", 110), ("form", "需求單（辨識）", 170), ("ledger", "殘值處理清冊", 150), ("reg", "清冊", 150), ("res", "結果", 115), ("why", "說明", 300)],
             selectmode="extended")
         for k in ALL:
             self.tree_f.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG[k])
@@ -1255,7 +1255,7 @@ class App(tk.Tk):
         name = f.values.get("名稱", "") if f.ok else ""
         where = f"{f.file}　{self._page_label(f.file, f.page)}" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
         if item:
-            where += f"\n↔ 減損單第 {item.page} 頁"
+            where += f"\n↔ 殘值處理清冊第 {item.page} 頁"
         self.lbl_rv_where.configure(text=where)
         probs = [d for d in det if d[5] in (DIFF, CHECK)]
         if cur != getattr(self, "_rv_last", None):  # 換頁：捲回最上面
@@ -1271,7 +1271,7 @@ class App(tk.Tk):
             if self.first_round:
                 vals = [f"需求單　{fv or '—'}", f"清冊　　{'—' if rv is None else rv}"]
             else:
-                vals = ([f"已登錄　{fv}"] if fv else []) + [f"減損單　{'—' if lv is None else lv}",
+                vals = ([f"已登錄　{fv}"] if fv else []) + [f"殘值處理清冊　{'—' if lv is None else lv}",
                                                           f"清冊　　{'—' if rv is None else rv}"]
             tk.Label(box, text="\n".join(vals), bg=BG[r], font=("Consolas", 10), anchor="w", justify="left",
                      wraplength=wrap).pack(anchor="w")
@@ -1533,8 +1533,8 @@ class App(tk.Tk):
             sub[2] = f"還沒查 {n_wait} 頁" if n_wait else "完成 ✓"
         elif have:
             st[2], sub[2] = "沒有要查的頁 ✓", "不用查"
-        st[3] = "" if n_ledger else "資料夾內還沒有減損單"
-        sub[3] = f"減損單 {n_ledger} 個 PDF" if n_ledger else "還沒有減損單"
+        st[3] = "" if n_ledger else "資料夾內還沒有殘值處理清冊"
+        sub[3] = f"殘值處理清冊 {n_ledger} 個 PDF" if n_ledger else "還沒有殘值處理清冊"
         if have and not self.first_round:
             st[4] = done_txt
             sub[4] = "要審核" if pending else "完成 ✓"
@@ -1602,7 +1602,7 @@ class App(tk.Tk):
         self._btn_style(self.btn_open_ledger, "TButton" if done[3] else "Accent.TButton")
         self._btn_style(self.btn_lookup, "TButton" if done[2] else "Accent.TButton")
         self.btn_lookup.configure(state="normal" if have and look and not running else "disabled")
-        # 減損單的兩個分頁：只在第 4、5 步（下載減損單、第二輪比對）顯示
+        # 殘值處理清冊的兩個分頁：只在第 4、5 步（下載殘值處理清冊、第二輪比對）顯示
         if hasattr(self, "_ledger_tabs"):
             want = self._view in (3, 4) or (have and not self.first_round)
             for t in self._ledger_tabs:
@@ -1672,7 +1672,7 @@ class App(tk.Tk):
             messagebox.showwarning("缺少清冊", "第一輪檢查要和清冊比對，請把系統匯出的財產或物品清冊 Excel 放進「清冊」資料夾。")
             return
         if not first_round and not ledger:
-            messagebox.showwarning("缺少減損單", "請先從財產系統下載物品減損單 PDF，放進「減損單」資料夾。")
+            messagebox.showwarning("缺少殘值處理清冊", "請先從財產系統下載物品殘值處理清冊 PDF，放進「殘值處理清冊」資料夾。")
             return
         self.exit_review()  # 執行中看的是正在辨識的頁
         for tv in (self.tree, self.tree_un, self.tree_self, self.tree_f):
@@ -1690,14 +1690,14 @@ class App(tk.Tk):
         if first_round:
             self.copied = False
         self.lbl_round.configure(text="第一輪檢查" if first_round else "第二輪比對")
-        # 第一輪沒有減損單：不顯示減損單欄位與分頁
+        # 第一輪沒有殘值處理清冊：不顯示殘值處理清冊欄位與分頁
         self.tree_f["displaycolumns"] = [c for c in ("field", "form", "ledger", "reg", "res", "why")
                                          if not (first_round and c == "ledger")]
         # 第二輪不再比需求單上寫的內容：第一欄改成「已登錄」（只有編號、分號有值）
         self.tree_f.heading("form", text="需求單（辨識）" if first_round else "已登錄")
         state = "disabled" if first_round else "normal"
-        self.nb.tab(1, text="減損單未對應", state=state)
-        self.nb.tab(2, text="減損單自我檢查", state=state)
+        self.nb.tab(1, text="殘值處理清冊未對應", state=state)
+        self.nb.tab(2, text="殘值處理清冊自我檢查", state=state)
         self.nb.tab(3, text="無法登錄")
         self.tree_nr.delete(*self.tree_nr.get_children())
         self.lbl_nr.configure(text="")
@@ -1913,7 +1913,7 @@ class App(tk.Tk):
 
         return True
 
-    # ---------- 無法登錄品項：查當時的減損單號
+    # ---------- 無法登錄品項：查當時的殘值處理清冊單號
     def lookup_docs(self):
         if not self.final or self._running():
             messagebox.showinfo("請稍候", "請等檢查完成後再查。")
@@ -2420,7 +2420,7 @@ class App(tk.Tk):
             vars_[k] = (v, e)
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "辨識錯了、紙本上的編號已經改正，或程式撈到別件的清冊資料時使用。\n"
-            "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查減損單和清冊，\n"
+            "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查殘值處理清冊和清冊，\n"
             "不會再自動猜別的編號。要恢復自動判斷，按「還原成辨識值」。")).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
@@ -2504,7 +2504,7 @@ class App(tk.Tk):
         ledger, _old, self_probs, register = self.final
         for tv in (self.tree_un, self.tree_self):
             tv.delete(*tv.get_children())
-        if ledger is None:  # 第一輪沒有減損單
+        if ledger is None:  # 第一輪沒有殘值處理清冊
             return
         unmatched = [it for it in ledger if not it.matched_by]
         self.final = (ledger, unmatched, self_probs, register)
@@ -2512,8 +2512,8 @@ class App(tk.Tk):
             self.tree_un.insert("", "end", values=(it.file, it.page, it.key, it.name, it.brand_model))
         for it, msg in self_probs:
             self.tree_self.insert("", "end", values=(it.file, it.page, it.key, msg))
-        self.nb.tab(1, text=f"減損單未對應（{len(unmatched)}）")
-        self.nb.tab(2, text=f"減損單自我檢查（{len(self_probs)}）")
+        self.nb.tab(1, text=f"殘值處理清冊未對應（{len(unmatched)}）")
+        self.nb.tab(2, text=f"殘值處理清冊自我檢查（{len(self_probs)}）")
 
     # ---------- 無法登錄分頁
     def _notreg_groups(self):
@@ -2559,7 +2559,7 @@ class App(tk.Tk):
             gid = f"g:{k}"
             if n_g:  # 卡片之間的空白
                 tv.insert("", "end", iid=f"s:{k}", text="", tags=("spacer",))
-            label = (f"減損單號 {no}" if k[0] == 0 else "查不到單號" if k[0] == 1 else "還沒查單號（第 3 步）") + \
+            label = (f"殘值處理清冊單號 {no}" if k[0] == 0 else "查不到單號" if k[0] == 1 else "還沒查單號（第 3 步）") + \
                 f"　（{len(items)} 頁）"
             tv.insert("", "end", iid=gid, text=label, open=gid not in self._nr_closed,
                       tags=("group",) + (("pending",) if k[0] else ()))
@@ -2605,7 +2605,7 @@ class App(tk.Tk):
         self._remember_nr_open()
 
     def _copy_notreg_table(self):
-        lines = ["當時減損單號\t當時案名\t當時入帳日期\t編號-分號\t掃描檔\t頁\t備註"]
+        lines = ["當時殘值處理清冊單號\t當時案名\t當時入帳日期\t編號-分號\t掃描檔\t頁\t備註"]
         for k, no, name, items in self._notreg_groups():
             for _idx, f, d, n in items:
                 lines.append("\t".join([no or ("（查不到單號）" if k[0] == 1 else "（還沒查）"), name, d,
@@ -2738,7 +2738,7 @@ class App(tk.Tk):
         elif kind == "ledger":
             parts = []
             if ev[1] is not None:
-                parts.append(f"減損單 {ev[1]} 筆")
+                parts.append(f"殘值處理清冊 {ev[1]} 筆")
             parts.append(f"清冊 {ev[2]} 筆" if ev[2] is not None else "未提供清冊（入帳日期不比對）")
             self.lbl_prog.configure(text="、".join(parts))
         elif kind == "file_pages":
@@ -2857,7 +2857,7 @@ class App(tk.Tk):
         self.tree_f.delete(*self.tree_f.get_children())
         if idx in self.results:
             (f, item, res, note), det = self._eff(idx)
-            ledger_txt = f"　↔　減損單第{item.page}頁" if item else ""
+            ledger_txt = f"　↔　殘值處理清冊第{item.page}頁" if item else ""
             self.lbl_page.configure(text=f"{f.file} {self._page_label(f.file, f.page)}　{sym(res)}{ledger_txt}", foreground=FG[res])
             self.after_idle(self._fit_head)
             self._set_note(("【已登錄】" if self.ov.is_registered(f) and res != EXCLUDED else "") + (note or ""))
@@ -3025,7 +3025,7 @@ class App(tk.Tk):
             d.text((px(20), px(12)), banner[0], fill=(255, 255, 255, 255), font=font_banner)
         for fname, (lab, val) in boxes.items():
             if fname not in field_res:
-                # 沒有比對對象的欄位（減損單、清冊都找不到）：用灰色框只標出讀到的位置
+                # 沒有比對對象的欄位（殘值處理清冊、清冊都找不到）：用灰色框只標出讀到的位置
                 rgb, tag = (120, 120, 120), fname
             else:
                 r = field_res.get(fname, page_res)
@@ -3604,7 +3604,7 @@ class App(tk.Tk):
         return "\n".join(out)
 
     def _update_compare(self, d):
-        """右半邊：這個欄位需求單、（減損單、）清冊的值和判定。只改文字和顏色，不重建元件。"""
+        """右半邊：這個欄位需求單、（殘值處理清冊、）清冊的值和判定。只改文字和顏色，不重建元件。"""
         self._cmp_last = d
         nrow = 2 if self.first_round else 3
         if d is None:  # 沒選欄位：一樣保留行數（空白），高度才不會變
@@ -3630,8 +3630,8 @@ class App(tk.Tk):
                                     bg=bg, fg=FG.get(r, TEXT))
         if self.first_round:
             rows = [("需求單（辨識）", fv), ("清冊", rv)]
-        else:  # 第二輪：減損單 ↔ 已登錄（編號、分號）、減損單 ↔ 清冊（其他欄位，次要）
-            rows = ([("已登錄", fv)] if fv else []) + [("減損單", lv), ("清冊", rv)]
+        else:  # 第二輪：殘值處理清冊 ↔ 已登錄（編號、分號）、殘值處理清冊 ↔ 清冊（其他欄位，次要）
+            rows = ([("已登錄", fv)] if fv else []) + [("殘值處理清冊", lv), ("清冊", rv)]
         lab_f = tk.font.Font(font=self._cmp_cells[0][0].cget("font"))
         lw = max(lab_f.measure(t) for t, _ in rows) + 12 + 4  # 左欄寬度取最寬的標題
         for k, (lab, val) in enumerate(self._cmp_cells):
@@ -3827,7 +3827,7 @@ def main():
     import argparse
     ap = argparse.ArgumentParser(description="報廢需求單比對（視窗介面）")
     ap.add_argument("--forms", help="需求單掃描資料夾（預設：程式旁的「需求單掃描」）")
-    ap.add_argument("--ledger", help="減損單資料夾（預設：程式旁的「減損單」）")
+    ap.add_argument("--ledger", help="殘值處理清冊資料夾（預設：程式旁的「殘值處理清冊」）")
     ap.add_argument("--register", help="清冊資料夾（預設：程式旁的「清冊」）")
     ap.add_argument("--autostart", action="store_true", help="開啟後自動開始第二輪比對")
     ap.add_argument("--autostart-first", action="store_true", help="開啟後自動開始第一輪檢查")
@@ -3837,7 +3837,13 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
-    for d in ("需求單掃描", "減損單", "清冊"):  # 第一次使用時建立資料夾
+    old, new = core.HERE / "減損單", core.HERE / "殘值處理清冊"
+    if old.is_dir() and not new.exists():  # v1.2 起資料夾改名：舊的「減損單」資料夾直接改名沿用
+        try:
+            old.rename(new)
+        except OSError:
+            pass
+    for d in ("需求單掃描", "殘值處理清冊", "清冊"):  # 第一次使用時建立資料夾
         (core.HERE / d).mkdir(exist_ok=True)
     app = App()
     if a.forms:

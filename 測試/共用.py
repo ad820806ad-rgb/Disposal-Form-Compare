@@ -1,7 +1,7 @@
 """測試共用的工具：工作資料夾、假清冊、檢查、操作介面。
 
 每個測試都在「測試/輸出/<測試名稱>」裡跑（報表、人工確認紀錄、辨識暫存都寫在那裡），
-不會碰到程式資料夾裡真實的需求單掃描、清冊、減損單。只用「測試/假資料」裡的假檔。
+不會碰到程式資料夾裡真實的需求單掃描、清冊、殘值處理清冊。只用「測試/假資料」裡的假檔。
 """
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def real_ocr():
 
 REAL_OCR = real_ocr()
 
-FORMS_PDF = D / "假需求單.pdf"      # 3 頁：第1頁 123 正確、第2頁 123 單價／型式填錯、第3頁 999（減損單沒有）
+FORMS_PDF = D / "假需求單.pdf"      # 3 頁：第1頁 123 正確、第2頁 123 單價／型式填錯、第3頁 999（殘值處理清冊沒有）
 HARD_PDF = D / "假需求單_歪斜.pdf"  # 同樣內容，掃描比較歪
 LEDGER_PDF = D / "假減損單.pdf"     # 1 筆：123456789-0000123 AAA BBB CCC 8,888
 
@@ -122,7 +122,7 @@ def write_register(folder: Path, override=None, extra_rows=()):
 
 
 def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
-    """建立「測試/輸出/<name>」：需求單掃描、清冊、減損單各一個子資料夾（和程式預設的資料夾名稱相同）。"""
+    """建立「測試/輸出/<name>」：需求單掃描、清冊、殘值處理清冊各一個子資料夾（和程式預設的資料夾名稱相同）。"""
     w = OUT / name
     shutil.rmtree(w, ignore_errors=True)
     w.mkdir(parents=True)
@@ -130,8 +130,8 @@ def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
     (w / "需求單掃描").mkdir()
     for f in forms:
         shutil.copy(f, w / "需求單掃描")
-    (w / "減損單").mkdir()
-    shutil.copy(LEDGER_PDF, w / "減損單")
+    (w / "殘值處理清冊").mkdir()
+    shutil.copy(LEDGER_PDF, w / "殘值處理清冊")
     write_register(w / "清冊", register_override)
     if not REAL_OCR:  # 不能辨識（或指定用存好的結果）：放入存好的辨識結果，程式會當成辨識過
         shutil.copytree(OCR_FIXTURE, w / core.CACHE_DIR)
@@ -255,7 +255,7 @@ class UI:
         return [r[3] for r in self.rows()]
 
     def fields(self):
-        """右下欄位明細：(欄位, 需求單, 減損單, 清冊, 結果, 說明)"""
+        """右下欄位明細：(欄位, 需求單, 殘值處理清冊, 清冊, 結果, 說明)"""
         tv = self.app.tree_f
         return [tv.item(i, "values") for i in tv.get_children()]
 
@@ -296,7 +296,7 @@ class UI:
         self.click(self.app.steps[i]["title"])
 
     def tab(self, i):
-        """點左邊的第 i 個分頁（需求單／減損單未對應／減損單自我檢查／無法登錄；減損單的兩個只在第 3、4 步顯示）。"""
+        """點左邊的第 i 個分頁（需求單／殘值處理清冊未對應／殘值處理清冊自我檢查／無法登錄；殘值處理清冊的兩個只在第 3、4 步顯示）。"""
         nb = self.app.nb
         nb.update_idletasks()
         for x in range(4, nb.winfo_width(), 6):
