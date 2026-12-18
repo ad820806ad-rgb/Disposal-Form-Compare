@@ -364,6 +364,14 @@ class UI:
         tv = self.app.tree
         x, y = self.row_xy(tv, str(idx))
         real.pick_log.clear()
+        Tip = self.ui.Tooltip
+        if not getattr(Tip, "_logged", False):  # 診斷：提示框什麼時候跳出來（Windows 選單開著時跳出來會把選單關掉？）
+            orig_show = Tip._show
+
+            def _show(tip, _orig=orig_show):
+                real.pick_log.append(("tooltip", str(tip.w), round(time.time(), 2)))
+                return _orig(tip)
+            Tip._show, Tip._logged = _show, True
         real.pick_log.append(("target", idx, x, y, tv.winfo_rootx(), tv.winfo_rooty(), round(time.time(), 2)))
         err = real.right_click_pick(self.app, tv, x, y, label)
         info = dict(選取=tv.selection(), 顯示=self.app.shown, 紀錄=list(real.pick_log),

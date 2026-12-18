@@ -353,6 +353,8 @@ def _choose(idx, n, state):
                         time.sleep(0.1)  # 選單動畫跑完
                         _move(cx, cy)
                         time.sleep(0.15)
+                        pick_log.append(("before-click", bool(_u32.IsWindowVisible(hwnd)),
+                                         _u32.WindowFromPoint(wintypes.POINT(cx, cy)) == hwnd, round(time.time(), 2)))
                         _down(1)
                         time.sleep(0.05)
                         _up(1)
