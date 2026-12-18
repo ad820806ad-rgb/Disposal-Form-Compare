@@ -412,7 +412,7 @@
     rows.forEach(function (r) {
       if (r.hit) {
         seen[subKey(r.sub)] = 1;
-        if (!r.cb) { before++; paint(r.tr, '#e7f5ff'); } else { targets.push(r); paint(r.tr, '#d3f9d8'); }
+        if (!r.cb) { before++; paint(r.tr, '#E1E9FA'); } else { targets.push(r); paint(r.tr, '#E0F2E8'); }
       } else if (r.cb && r.cb.checked) { extras.push(r); }
     });
     var i;
@@ -470,8 +470,8 @@
     }
     var cnt = optsOf(inp).length;
     setValue(inp, '');
-    inp.style.outline = '3px solid #f08c00';
-    say('<b style="color:#b36b00">請手動選擇處理方式「' + esc(value) + '」</b>（' +
+    inp.style.outline = '3px solid #E39B1B';
+    say('<b style="color:#8A5100">請手動選擇處理方式「' + esc(value) + '」</b>（' +
       (cnt ? '符合的選項有 ' + cnt + ' 個，無法自動判斷' : '找不到符合的選項') + '）。在設定視窗裡選好後，書籤會自動繼續；按「停止」可中止。', false);
     var r = await waitFor(function () {
       if (S.stop) { return 'stop'; }
@@ -482,7 +482,7 @@
     if (r !== 'ok') { throw fatal('處理方式沒有選擇，已停止'); }
     /* 使用者手動選的值記下來，後面的批次直接用（不用每批都手動選） */
     S.batch.dm = inp.value.trim();
-    R('dm').value = S.batch.dm;
+    setDm(S.batch.dm);
     saveBatch();
     return '';
   }
@@ -523,7 +523,7 @@
     S.batch.kind = pr.kind;
     saveBatch();
     renderBatch();
-    if (!S.batch.dm) { pr.errs.unshift('請填「處理方式」（設定異動資料視窗裡要選的，整批相同）'); }
+    if (!S.batch.dm) { pr.errs.unshift('請選「處理方式」（設定異動資料視窗裡要選的，整批相同）'); }
     if (pr.errs.length) { say('<b>清單有問題：</b><br>' + pr.errs.map(esc).join('<br>'), true); return false; }
     if (!pr.count) { say('還沒有輸入任何一筆。', true); return false; }
     say((pr.kind ? '<b>' + pr.kind + '</b>報廢，' : '') + '共 ' + pr.count + ' 筆，分成 ' + pr.groups.length + ' 批。' +
@@ -650,14 +650,14 @@
       });
       say((S.stop ? '<b>已停止。</b>' : '<b>批次登錄做完了。</b>') + '這次暫存 ' + okN + ' 筆；' +
         '✅ ' + cnt.done + ' 批、⚠ ' + cnt.partial + ' 批、⏭ ' + cnt.skip + ' 批、❓ ' + cnt.check + ' 批、❌ ' + cnt.fail + ' 批。' +
-        '<br><span style="color:#888">共用時 ' + secs(Date.now() - t0) + ' 秒' + (pickMs.length ? '；選編號 ' + pickMs.length + ' 次，平均 ' +
+        '<br><span style="color:#5A6676">共用時 ' + secs(Date.now() - t0) + ' 秒' + (pickMs.length ? '；選編號 ' + pickMs.length + ' 次，平均 ' +
           secs(pickMs.reduce(function (a, b) { return a + b; }, 0) / pickMs.length) + ' 秒、最久 ' + secs(Math.max.apply(null, pickMs)) + ' 秒' : '') + '</span>' +
-        (toCheck.length ? '<br><b style="color:#1864ab">勾不上、已跳過（可能已經處理過），請到系統搜尋確認：</b><br>' + toCheck.join('<br>') : '') +
-        (warnN ? '<br><b style="color:#b36b00">有 ' + warnN + ' 批的處理方式有相同的選項，已選第一個，請在確認頁檢查。</b>' : '') +
+        (toCheck.length ? '<br><b style="color:#2D52B3">勾不上、已跳過（可能已經處理過），請到系統搜尋確認：</b><br>' + toCheck.join('<br>') : '') +
+        (warnN ? '<br><b style="color:#8A5100">有 ' + warnN + ' 批的處理方式有相同的選項，已選第一個，請在確認頁檢查。</b>' : '') +
         '<br>按「<b>複製結果</b>」，貼回報廢需求單比對程式的「貼上登錄結果…」，登錄不了的會標成「無法登錄」。' +
         '<br>請檢查後自己按「下一步」，在確認頁看過再按「完成」。', false);
     } catch (err) {
-      say('<b style="color:#c92a2a">' + esc(err.message || err) + '</b><br>處理好之後按「開始批次登錄」，會從沒做完的那批繼續（已暫存的不會重做）。', false);
+      say('<b style="color:#B42318">' + esc(err.message || err) + '</b><br>處理好之後按「開始批次登錄」，會從沒做完的那批繼續（已暫存的不會重做）。', false);
     } finally {
       S.busy = false;
     }
@@ -701,18 +701,18 @@
       var q = lookupText();
       if (!q.n) { say('還沒有查詢結果。先按「開始查詢」。', true); return; }
       var ok2 = copyOut(q.text);
-      say((ok2 ? '<b>已複製查詢結果</b>' : '<b style="color:#c92a2a">無法自動複製</b>，請在下面的框按 Ctrl+A、Ctrl+C') +
+      say((ok2 ? '<b>已複製查詢結果</b>' : '<b style="color:#B42318">無法自動複製</b>，請在下面的框按 Ctrl+A、Ctrl+C') +
         '：共 ' + q.n + ' 筆，查到單號 ' + q.found + ' 筆' + (q.left ? '；還有 ' + q.left + ' 筆沒查（沒列入）' : '') +
-        '。<br>回到報廢需求單比對程式的「查當時單號…」視窗，貼上、按「匯入」。', !ok2);
+        '。<br><b>請回到「報廢需求單比對」程式</b>：程式會自動偵測剛複製的結果，問你要不要匯入。', !ok2);
       return;
     }
     var r = resultText();
     if (!r.n) { say('還沒有登錄結果。先按「開始批次登錄」。', true); return; }
     var ok = copyOut(r.text);
-    say((ok ? '<b>已複製登錄結果</b>' : '<b style="color:#c92a2a">無法自動複製</b>，請在下面的框按 Ctrl+A、Ctrl+C') +
+    say((ok ? '<b>已複製登錄結果</b>' : '<b style="color:#B42318">無法自動複製</b>，請在下面的框按 Ctrl+A、Ctrl+C') +
       '：共 ' + r.n + ' 筆，失敗 ' + r.bad + ' 筆' + (r.unsure ? '，待確認（勾不上）' + r.unsure + ' 筆' : '') +
       (r.left ? '；還有 ' + r.left + ' 筆沒處理（沒列入）' : '') +
-      '。<br>回到報廢需求單比對程式，按「貼上登錄結果…」。', !ok);
+      '。<br><b>請回到「報廢需求單比對」程式</b>：程式會自動偵測剛複製的結果，問你要不要匯入（或按「貼上登錄結果…」）。', !ok);
   }
   function renderBatch() {
     var el = R('blist');
@@ -723,12 +723,21 @@
     var html = b.groups.length ? '<b>' + (b.kind ? '【' + esc(b.kind) + '】' : '') + '共 ' + n + ' 筆、分成 ' + b.groups.length + ' 批；已處理 ' + d + ' 批</b><br>' : '';
     b.groups.forEach(function (g) {
       html += (icons[g.status || ''] || '⬜') + ' ' + esc(g.code) + ' 分號 ' + esc(g.from) + (g.to !== g.from ? '～' + esc(g.to) : '') +
-        '（' + g.subs.length + ' 筆）' + (g.note ? ' <span style="color:#b36b00">' + esc(g.note) + '</span>' : '') + '<br>';
+        '（' + g.subs.length + ' 筆）' + (g.note ? ' <span style="color:#8A5100">' + esc(g.note) + '</span>' : '') + '<br>';
     });
-    if (b.groups.length) { html += '<span style="color:#888">⬜ 待處理 ⏳ 處理中 ✅ 已暫存 ⚠ 部分沒暫存 ⏭ 之前已設定 ❓ 勾不上（請到系統確認）❌ 失敗</span>'; }
+    if (b.groups.length) { html += '<span style="color:#5A6676">⬜ 待處理 ⏳ 處理中 ✅ 已暫存 ⚠ 部分沒暫存 ⏭ 之前已設定 ❓ 勾不上（請到系統確認）❌ 失敗</span>'; }
     el.innerHTML = html;
   }
   function readInputs() { S.batch.text = R('bin').value; S.batch.dm = R('dm').value.trim(); }
+  /* 處理方式下拉：選項裡沒有的值（上次手動選的）就加一個選項 */
+  function setDm(v) {
+    var sel = R('dm');
+    v = String(v || '');
+    if (v && !arr(sel.options).some(function (o) { return o.value === v; })) {
+      var o = D.createElement('option'); o.value = v; o.textContent = v; sel.appendChild(o);
+    }
+    sel.value = v;
+  }
 
   /* ---------- 查當時單號（無法登錄的品項多半以前報廢過）----------
      清單第一行 #PTOOL查減損單號（比對程式「查當時單號…」產生）。在物品異動單列表頁的「入帳/取消入帳」分頁：
@@ -918,10 +927,10 @@
       items.forEach(function (x) { if (c[x.status] !== undefined) { c[x.status]++; } });
       say((S.stop ? '<b>已停止。</b>' : '<b>查詢做完了。</b>') + '這次查了 ' + n + ' 筆；✅ 查到 ' + c.found + ' 筆、⚠ 不是減損 ' + c.other +
         ' 筆、❌ 查無 ' + c.none + ' 筆' + (c.fail ? '、查詢失敗 ' + c.fail + ' 筆' : '') + '。' +
-        '<br><span style="color:#888">共用時 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒</span>' +
+        '<br><span style="color:#5A6676">共用時 ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒</span>' +
         '<br>按「<b>複製結果</b>」，回到報廢需求單比對程式的「查當時單號…」視窗貼上、匯入。', false);
     } catch (err) {
-      say('<b style="color:#c92a2a">' + esc(err.message || err) + '</b><br>處理好之後按「開始查詢」，會從沒查完的繼續。', false);
+      say('<b style="color:#B42318">' + esc(err.message || err) + '</b><br>處理好之後按「開始查詢」，會從沒查完的繼續。', false);
     } finally {
       S.busy = false;
     }
@@ -945,9 +954,9 @@
     items.forEach(function (it) {
       html += (icons[it.status || ''] || '⬜') + ' ' + esc(it.code) + ' 分號 ' + esc(it.sub) +
         (it.docs ? ' → <b>' + esc(it.docs) + '</b>' + (it.names ? ' ' + esc(it.names) : '') + (it.date ? '（' + esc(it.date) + '）' : '') : '') +
-        (it.note ? ' <span style="color:#b36b00">' + esc(it.note) + '</span>' : '') + '<br>';
+        (it.note ? ' <span style="color:#8A5100">' + esc(it.note) + '</span>' : '') + '<br>';
     });
-    if (items.length) { html += '<span style="color:#888">⬜ 待查 ⏳ 查詢中 ✅ 查到減損單 ⚠ 有單但不是減損 ❌ 查無／失敗</span>'; }
+    if (items.length) { html += '<span style="color:#5A6676">⬜ 待查 ⏳ 查詢中 ✅ 查到減損單 ⚠ 有單但不是減損 ❌ 查無／失敗</span>'; }
     el.innerHTML = html;
   }
   /* 依清單切換畫面：查當時單號／批次登錄 */
@@ -963,33 +972,74 @@
   }
 
   /* ---------- 面板 ---------- */
+  /* 處理方式的選項（和財產系統「設定異動資料」視窗的下拉選單一樣） */
+  var DM_OPTS = ['變賣', '廢棄', '轉贈', '利用', '銷毀', '強制回收', '專案讓售', '其他', '交換', '回收'];
   var old = D.getElementById(PID);
   if (old) { old.parentNode.removeChild(old); }
   var P = D.createElement('div');
   P.id = PID;
-  P.style.cssText = 'position:fixed;top:70px;right:10px;width:380px;max-height:85vh;overflow:auto;z-index:2147483646;' +
-    'background:#fff;color:#222;border:2px solid #a61e4d;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.3);' +
-    'font:13px/1.5 sans-serif;padding:8px;text-align:left';
+  /* 霧藍柔和風格（和「報廢需求單比對」程式一樣）：只套用在這個面板裡，不影響系統頁面 */
+  var CSS_ID = PID + '-css', oldCss = D.getElementById(CSS_ID);
+  if (oldCss) { oldCss.parentNode.removeChild(oldCss); }
+  var css = D.createElement('style');
+  css.id = CSS_ID;
+  var I = '#' + PID;
+  css.textContent =
+    I + '{position:fixed;top:70px;right:12px;width:408px;max-height:85vh;overflow:auto;z-index:2147483646;box-sizing:border-box;' +
+    'background:#EDF1F6;color:#1D2633;border:1px solid #DCE2EA;border-radius:14px;' +
+    'box-shadow:0 10px 30px rgba(29,38,51,.18),0 2px 6px rgba(29,38,51,.08);' +
+    'font:13px/1.55 "Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif;padding:10px 12px 12px;text-align:left}' +
+    I + ' *{box-sizing:border-box;font-family:inherit}' +
+    I + ' .ps-head{display:flex;justify-content:space-between;align-items:center;margin:0 2px 8px}' +
+    I + ' .ps-title{color:#1D2633;font-size:14px;font-weight:700}' +
+    I + ' .ps-card{background:#fff;border:1px solid #DCE2EA;border-radius:12px;padding:10px 12px;' +
+    'box-shadow:0 1px 3px rgba(29,38,51,.06)}' +
+    I + ' .ps-row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}' +
+    I + ' button{font-size:13px;line-height:1.3;color:#1D2633;background:#F4F6FA;border:1px solid #DCE2EA;border-radius:9px;' +
+    'padding:6px 11px;cursor:pointer;margin:0;min-width:0;height:auto;text-transform:none;box-shadow:none}' +
+    I + ' button:hover{background:#E8EDF4;border-color:#C9D2DE}' +
+    I + ' button:active{background:#DDE4EE}' +
+    I + ' button:disabled{color:#A0A9B6;background:#F4F6FA;cursor:default}' +
+    I + ' button.ps-primary{color:#fff;font-weight:700;border:1px solid #2F4FA8;' +
+    'background:linear-gradient(#5677D6,#3B5FC4 55%,#3456B8);box-shadow:0 2px 0 #2B4794,0 3px 8px rgba(59,95,196,.35)}' +
+    I + ' button.ps-primary:hover{background:linear-gradient(#6584DC,#4467CB 55%,#3A5DC0)}' +
+    I + ' button.ps-primary:active{box-shadow:0 1px 0 #2B4794;transform:translateY(1px)}' +
+    I + ' button.ps-icon{padding:2px 9px;background:transparent;border-color:transparent;color:#5A6676;font-size:15px}' +
+    I + ' button.ps-icon:hover{background:#DDE4EE}' +
+    I + ' input,' + I + ' textarea{font-size:12px;color:#1D2633;background:#fff;border:1px solid #DCE2EA;border-radius:9px;padding:6px 8px;' +
+    'outline:none;margin:0;box-shadow:none}' +
+    I + ' input:focus,' + I + ' textarea:focus{border-color:#3B5FC4;box-shadow:0 0 0 3px rgba(59,95,196,.15)}' +
+    I + ' textarea{width:100%;resize:vertical;display:block}' +
+    I + ' .ps-label{font-size:12px;color:#5A6676}' +
+    I + ' [data-r="hint"]:empty,' + I + ' [data-r="msg"]:empty,' + I + ' [data-r="blist"]:empty{display:none}' +
+    I + ' [data-r="hint"]{font-size:12px;color:#8A5100;background:#FDEFD2;border-radius:9px;padding:6px 9px;margin-bottom:8px}' +
+    I + ' [data-r="msg"]{margin:8px 0 0;padding:8px 10px;background:#F4F6FA;border-radius:9px}' +
+    I + ' [data-r="blist"]{font-size:12px;margin-top:8px;max-height:40vh;overflow:auto}' +
+    I + ' [data-r="foot"]{color:#5A6676;font-size:12px;margin:8px 2px 0}';
+  (D.head || D.documentElement).appendChild(css);
   P.innerHTML =
-    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">' +
-    '<b style="color:#a61e4d" data-r="title">報廢（減損）｜批次登錄</b>' +
-    '<span><button data-a="min" title="縮小">－</button> <button data-a="close" title="關閉（清單會保留）">×</button></span></div>' +
+    '<div class="ps-head">' +
+    '<span class="ps-title" data-r="title">報廢（減損）｜批次登錄</span>' +
+    '<span><button class="ps-icon" data-a="min" title="縮小">－</button><button class="ps-icon" data-a="close" title="關閉（清單會保留）">×</button></span></div>' +
     '<div data-r="body">' +
-    '<div data-r="hint" style="font-size:12px;color:#b36b00"></div>' +
-    '<div data-r="dmrow" style="margin:4px 0;font-size:12px">處理方式（整批相同）<input data-r="dm" style="width:120px" placeholder="例如：銷毀"></div>' +
+    '<div data-r="hint"></div>' +
+    '<div class="ps-card">' +
+    '<div data-r="dmrow" style="margin:0 0 8px;display:flex;align-items:center;gap:8px"><span class="ps-label">處理方式（整批相同）</span><select data-r="dm" style="width:140px">' +
+    '<option value="">請選擇…</option>' + DM_OPTS.map(function (o) { return '<option>' + o + '</option>'; }).join('') + '</select></div>' +
     '<textarea data-r="bin" placeholder="貼上報廢需求單比對程式「複製登錄清單」的內容；&#10;或自己打，一行一筆：編號 分號&#10;3140101-03 180-185&#10;3140101-03 190,192&#10;（貼上「查當時單號…」的清單會切成查單號）" ' +
-    'style="width:100%;height:96px;box-sizing:border-box;font-size:12px"></textarea>' +
-    '<div style="margin:4px 0"><button data-a="bpaste">從剪貼簿貼上</button> <button data-a="bparse">檢查清單</button> ' +
-    '<button data-a="brun" data-r="brun" style="font-weight:bold">開始批次登錄</button> <button data-a="bstop">停止</button></div>' +
-    '<div style="margin:4px 0"><button data-a="bcopy" style="font-weight:bold">複製結果</button> <button data-a="bclear">清空</button></div>' +
-    '<textarea data-r="bout" readonly style="display:none;width:100%;height:60px;box-sizing:border-box;font-size:11px"></textarea>' +
-    '<div data-r="msg" style="margin:4px 0"></div>' +
-    '<div data-r="blist" style="font-size:12px"></div>' +
-    '<div data-r="foot" style="color:#888;font-size:12px;margin-top:6px"></div>' +
+    'style="height:96px"></textarea>' +
+    '<div class="ps-row"><button data-a="bpaste" title="貼上後自動檢查清單；也可以直接在框裡按 Ctrl+V">從剪貼簿貼上</button>' +
+    '<button class="ps-primary" data-a="brun" data-r="brun">開始批次登錄</button><button data-a="bstop">停止</button></div>' +
+    '<div class="ps-row" style="margin-bottom:0"><button class="ps-primary" data-a="bcopy">複製結果</button><button data-a="bclear">清空</button></div>' +
+    '<textarea data-r="bout" readonly style="display:none;height:60px;font-size:11px;margin-top:8px"></textarea>' +
+    '<div data-r="msg"></div>' +
+    '<div data-r="blist"></div>' +
+    '</div>' +
+    '<div data-r="foot"></div>' +
     '</div>';
   (D.body.tagName === 'FRAMESET' ? D.documentElement : D.body).appendChild(P);
   function R(name) { return P.querySelector('[data-r="' + name + '"]'); }
-  function say(html, err) { var m = R('msg'); m.innerHTML = html; m.style.color = err ? '#c92a2a' : '#222'; }
+  function say(html, err) { var m = R('msg'); m.innerHTML = html; m.style.color = err ? '#B42318' : '#1D2633'; m.style.background = err ? '#FDE6E3' : '#F4F6FA'; }
   P.addEventListener('click', function (e) {
     var a = e.target.getAttribute && e.target.getAttribute('data-a');
     if (!a) { return; }
@@ -1012,11 +1062,22 @@
     }
   }, true);
   /* 輸入隨時存起來（換頁、重新點書籤都還在） */
-  P.addEventListener('input', function (e) {
-    if (/^(bin|dm)$/.test(e.target.getAttribute('data-r') || '')) { readInputs(); syncMode(); saveBatch(); }
-  });
+  function onEdit(e) {
+    var r = e.target.getAttribute('data-r') || '';
+    if (!/^(bin|dm)$/.test(r)) { return; }
+    readInputs(); syncMode(); saveBatch();
+    /* 清單一改就自動檢查（不用再按「檢查清單」）；登錄中不動 */
+    if (r === 'bin' && !S.busy) {
+      clearTimeout(S.parseT);
+      if (e.type === 'change') { if (R('bin').value.trim()) { doParse(); } }
+      else { S.parseT = setTimeout(function () { if (R('bin').value.trim()) { doParse(); } }, 250); }
+    }
+    if (r === 'dm' && !S.busy && R('bin').value.trim()) { doParse(); }
+  }
+  P.addEventListener('input', onEdit);
+  P.addEventListener('change', onEdit);
   R('bin').value = S.batch.text || '';
-  R('dm').value = S.batch.dm || '';
+  setDm(S.batch.dm || '');
   syncMode();
   renderBatch();
   if (isLookup(S.batch.text)) { say('沿用上次的查單號清單；在「入帳/取消入帳」分頁按「開始查詢」。', false); }

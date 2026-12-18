@@ -13,8 +13,8 @@ def reglist():
 
 
 def r1(u):
-    app.toggle_fixed(1)
-    app.update()
+    u.select(1)
+    u.click(app.btn_fixed)
     eq(reglist(), "#PTOOL財產報廢\n123456789 123", "登錄清單")
 
     section("第一次登錄成功")
@@ -22,8 +22,8 @@ def r1(u):
     has(u.last_msg(), "記成「已登錄」2 頁", "訊息：2 頁記成已登錄")
     check(all("【已登錄】" in r[4] for r in u.rows()[:2]), "清單顯示【已登錄】")
     has(u.card(1), "已登錄 2 頁", "②卡片顯示已登錄")
-    app.copy_reg_list()
-    app.update()
+    u.step(1)
+    u.click(app.btn_copy)
     u.close_dialogs()
     eq(reglist().split("\n")[1:], [], "再複製登錄清單時不列入已登錄的（只剩標題行）")
 
@@ -33,8 +33,7 @@ def r1(u):
 
     section("無法登錄的頁後來登錄成功")
     u.select(2)
-    app.toggle_notreg()
-    app.update()
+    u.click(app.btn_notreg)
     eq(u.results()[2], "無法登錄", "第3頁先標無法登錄")
     u.paste_results("#PTOOL報廢結果\n123456789\t999\t成功\t")
     check(u.results()[2] != "無法登錄", "登錄成功後自動取消無法登錄", u.results())
@@ -42,16 +41,24 @@ def r1(u):
 
     section("手動標／取消已登錄")
     u.select(0)
-    app.toggle_registered()
-    app.update()
+    u.click(app.btn_registered)
     eq(reglist(), "#PTOOL財產報廢\n123456789 123", "取消已登錄後又列入登錄清單")
     eq(app.btn_registered.cget("text"), "✓ 已登錄", "按鈕")
-    app.toggle_notreg()
-    app.update()
-    app.toggle_registered()
-    app.update()
+    u.click(app.btn_notreg)
+    u.click(app.btn_registered)
     eq(u.results()[0], "一致", "標已登錄時順便取消無法登錄")
     eq(app.btn_registered.cget("text"), "↺ 取消已登錄", "按鈕變成取消")
+
+    section("書籤複製結果後切回程式：自動偵測剪貼簿")
+    app.clipboard_clear()
+    app.clipboard_append("#PTOOL報廢結果\n123456789\t123\t成功\t")
+    n = len(u.msgs)
+    app._check_clip_results()  # 視窗拿到焦點時會呼叫（_on_focus_in）
+    check(any(m[0] == "ask" and "偵測到書籤的結果" in m[1] for m in u.msgs[n:]), "問要不要匯入", u.msgs[n:])
+    eq(u.msgs[-1][1], "已匯入登錄結果", "按「是」就匯入")
+    n = len(u.msgs)
+    app._check_clip_results()
+    eq(len(u.msgs), n, "同一份結果只問一次")
 
     section("報表")
     ws = load_workbook(app.write_report())["需求單結果"]

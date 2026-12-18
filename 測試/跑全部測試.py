@@ -15,7 +15,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8")
 T = Path(__file__).resolve().parent
 OUT = T / "輸出"
-LIMIT = 600  # 每個測試最多幾秒
+LIMIT = 180  # 每個測試最多幾秒（真的點擊，一個測試約 5～30 秒）
 
 tests = sorted(T.glob("test_*.py"))
 picks = sys.argv[1:]

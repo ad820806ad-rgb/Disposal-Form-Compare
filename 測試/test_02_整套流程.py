@@ -8,21 +8,21 @@ app = u.app
 
 def r1(u):
     section("① 第一輪檢查")
-    eq(u.results(), ["一致", "不一致", "不一致"], "結果：一致、不一致（填錯）、不一致（清冊已減損）")
+    eq(u.results(), ["一致", "不一致", "已減損"], "結果：一致、不一致（填錯）、已減損（清冊已減損）")
     has(u.card(0), "完成", "①卡片顯示完成")
     check(app.report and app.report.exists(), "產生第一輪報表")
 
     section("更正分號、勾已修改")
     u.correct(2, sub="124")
     eq(u.rows()[2][2:4], ("123456789-124", "一致"), "第3頁更正成 124 後一致")
-    app.toggle_fixed(1)
-    app.update()
+    u.select(1)
+    u.click(app.btn_fixed)
     eq(u.rows()[1][3], "已修改", "第2頁勾已修改")
     eq(u.rows()[1][0], "☑", "清單上的已修改欄打勾")
 
     section("② 複製登錄清單、貼回登錄結果")
-    app.copy_reg_list()
-    app.update()
+    u.step(1)
+    u.click(app.btn_copy)
     eq(app.clipboard_get(), "#PTOOL財產報廢\n123456789 123-124", "剪貼簿是登錄清單（重複的只列一次、連續分號合併）")
     u.close_dialogs()
     u.paste_results("#PTOOL報廢結果\n123456789\t123\t成功\t\n123456789\t124\t失敗\t系統查無此財產")
@@ -36,7 +36,7 @@ def r1(u):
 def r2(u):
     section("④ 第二輪比對（沿用第一輪的辨識和標記）")
     eq(u.results(), ["一致", "已修改", "無法登錄"], "第二輪結果")
-    has(u.card(3), "完成：2 頁都沒問題（另有無法登錄 1 頁）", "④卡片")
+    has(u.card(4), "完成：2 頁都沒問題 ✓（另有無法登錄 1 頁）", "⑤卡片")
     has(app.lbl_prog.cget("text"), "3 頁沿用辨識", "不重新辨識")
     check(app.report.name.startswith("比對結果_"), "產生第二輪報表", app.report.name)
     u.close()
@@ -58,8 +58,7 @@ def stuck(u):
     has(u.last_msg(), "其中 2 筆是書籤勾不上", "匯入訊息說明勾不上的筆數")
     has(u.last_msg(), "有 1 筆在需求單中找不到對應的頁面", "對不到的也有說明")
     u.select(0)
-    app.toggle_exclude()
-    app.update()
+    u.right_click_row(0, "抽除此頁")
     eq(u.results()[0], "已抽除", "確認處理過的抽除")
     u.close()
 

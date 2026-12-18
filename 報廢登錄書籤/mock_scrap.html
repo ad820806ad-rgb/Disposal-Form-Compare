@@ -493,6 +493,16 @@ function bsnap(label) {
 /* &autotest=1：貼上清單 → 沒填處理方式應提示 → 填處理方式 → 開始 → 再跑一次（不應重做）→ 複製結果。
    &dm=…：處理方式（預設「銷毀」）；&manual=1：處理方式「報廢品」找不到，模擬使用者手動選「02 變賣」，後面的批次應直接用它；
    &wrongkind=1：清單類別和頁面不同（應停下來） */
+/* 書籤的清單框改了（＝貼上）：書籤會自動檢查清單（已經沒有「檢查清單」按鈕） */
+function edited(p) { p.querySelector('[data-r="bin"]').dispatchEvent(new Event('change', { bubbles: true })); }
+/* 處理方式是下拉選單：選項裡沒有的值（測試用的「報廢品」）先加一個選項再選，並通知書籤 */
+function setSel(el, v) {
+  if (el.tagName === 'SELECT' && !Array.prototype.some.call(el.options, function (o) { return o.value === v; })) {
+    var o = document.createElement('option'); o.value = v; o.textContent = v; el.appendChild(o);
+  }
+  el.value = v;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
 if (Q.get('autotest') === '1') {
   try { sessionStorage.clear(); } catch (e) { }
   var goods = Q.get('kind') === 'goods', lk = (goods ? '物品' : '財產');
@@ -517,9 +527,9 @@ if (Q.get('autotest') === '1') {
   runBookmarklet().onload = function () {
     var p = panel();
     p.querySelector('[data-r="bin"]').value = STEXT;
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('沒填處理方式：MSG: ' + msg());
-    p.querySelector('[data-r="dm"]').value = DM;
+    setSel(p.querySelector('[data-r="dm"]'), DM);
     var tRun = Date.now();
     p.querySelector('[data-a="brun"]').click();
     whenIdle(function () {
@@ -546,7 +556,7 @@ if (Q.get('autotest') === '3') {
   runBookmarklet().onload = function () {
     var p = panel();
     p.querySelector('[data-r="bin"]').value = LTEXT;
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('讀取後：標題=' + p.querySelector('[data-r="title"]').textContent + '  按鈕=' + p.querySelector('[data-r="brun"]').textContent +
       '  處理方式欄看得到=' + (p.querySelector('[data-r="dmrow"]').style.display !== 'none'), 'MSG: ' + msg());
     var t0 = Date.now();
@@ -570,15 +580,15 @@ if (Q.get('autotest') === '2') {
   try { sessionStorage.clear(); } catch (e) { }
   runBookmarklet().onload = function () {
     var p = panel();
-    p.querySelector('[data-r="dm"]').value = '銷毀';
+    setSel(p.querySelector('[data-r="dm"]'), '銷毀');
     p.querySelector('[data-r="bin"]').value = LIST;
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('移動單清單：MSG: ' + msg());
     p.querySelector('[data-r="bin"]').value = '3140101-03 1-3 第二大隊 王大明';
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('紙本移動格式：MSG: ' + msg());
     p.querySelector('[data-r="bin"]').value = '3140101-03 1-3\n3140101-03 0000007';
-    p.querySelector('[data-a="bparse"]').click();
+    edited(p);
     out.push('自己打的（沒有標題行）：MSG: ' + msg(), 'BLIST: ' + p.querySelector('[data-r="blist"]').innerText);
     finish();
   };

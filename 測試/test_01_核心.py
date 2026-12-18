@@ -4,18 +4,22 @@ import time
 
 from openpyxl import load_workbook
 
-from 共用 import D, FORMS_PDF, core, eq, finish, has, check, section, workdir, save_shared_cache
+from 共用 import D, FORMS_PDF, REAL_OCR, core, eq, finish, has, check, section, workdir, save_shared_cache
 
 w = workdir("01_核心", cache=False)
 pdf = w / "需求單掃描" / FORMS_PDF.name
 register = core.load_register(sorted((w / "清冊").iterdir()))
 
-section("辨識與辨識暫存")
-t = time.time()
-forms = core.read_forms(pdf, None)
+if REAL_OCR:
+    section("辨識與辨識暫存（真的辨識）")
+    forms = core.read_forms(pdf, None)
+    cache = list((w / core.CACHE_DIR).iterdir())
+    eq(len(cache), 1, "辨識結果存進辨識暫存")
+else:
+    section("辨識暫存（這台沒有繁中 OCR：用存好的辨識結果；真的辨識在每週／手動的完整測試跑）")
+    forms = core.load_cached_forms(pdf)
+    check(forms is not None, "存好的辨識結果對得上假需求單（檔案內容沒變）")
 eq([f.key for f in forms], ["123456789-0000123", "123456789-0000123", "123456789-0000999"], "辨識出 3 頁的編號-分號")
-cache = list((w / core.CACHE_DIR).iterdir())
-eq(len(cache), 1, "辨識結果存進辨識暫存")
 t = time.time()
 forms2 = core.load_cached_forms(pdf)
 check(time.time() - t < 2, "讀暫存很快（不重新辨識）")
@@ -33,14 +37,14 @@ def run():
 
 section("第一輪（和清冊比對）")
 rows, det = run()
-eq([r[2] for r in rows], ["一致", "不一致", "不一致"], "結果：第1頁一致、第2頁填錯、第3頁清冊已減損")
+eq([r[2] for r in rows], ["一致", "不一致", "已減損"], "結果：第1頁一致、第2頁填錯、第3頁清冊已減損")
 has(rows[1][3], "單價：需求單「8,880」／清冊「8,888」", "第2頁指出單價不同")
 has(rows[1][3], "與 假需求單.pdf 第1頁 的需求單編號重複", "第2頁指出編號重複")
-has(rows[2][3], "清冊上資料狀態為「減損」", "第3頁提醒可能已經報廢過")
+has(rows[2][3], "不用登錄系統", "第3頁已減損：不用登錄系統")
 text, inc, skip, kind = core.registration_list(rows, register)
 eq(text.split("\n"), ["#PTOOL財產報廢", "123456789 123"], "登錄清單只列沒問題的")
 eq(kind, "財產", "清冊類別是財產")
-eq(len(skip), 2, "有問題的 2 頁沒列入登錄清單")
+eq(len(skip), 1, "有問題的第2頁沒列入登錄清單（已減損的第3頁本來就不列）")
 
 section("已修改＋更正分號")
 ov.set_fixed(forms2[1], True)
@@ -68,6 +72,23 @@ eq(rows[2][2], "無法登錄", "失敗的頁標成無法登錄")
 check(ov.is_registered(forms2[0]) and ov.is_registered(forms2[1]), "成功的頁記成已登錄")
 text, *_ = core.registration_list(rows, register, ov)
 eq(text.split("\n")[1:], [], "已登錄的不再列入登錄清單")
+
+section("第二輪：減損單 ↔ 已登錄（名稱、單價、日期和清冊比，次要）")
+L = lambda sub, name="AAA", price="8,888": core.LedgerItem("減損單.pdf", 1, "A1", "123456789", sub, name, "BBB/CCC", name,
+                                                            "101/01/01", "1", price, price)
+m = core.Matcher([L("0000123", name="AAX")], register, ov=ov)
+r0, d0 = m.check(forms2[0])
+eq(r0[2], "需確認", "編號分號對得上、名稱和清冊不同 → 需確認（次要）")
+has(r0[3], "次要：減損單和清冊的名稱不同", "說明寫次要")
+eq([d[2] for d in d0][:2], ["編號", "分號"], "編號、分號排在最前面")
+m = core.Matcher([L("0000555")], register, ov=ov)
+r0, _ = m.check(forms2[0])
+eq(r0[2], "不一致", "已登錄的品項不在減損單上 → 不一致")
+has(r0[3], "已登錄，卻不在減損單裡", "說明")
+check(not ov.was_checked(forms2[0]), "第一輪沒按過整頁無異常")
+ov.set_page(core.match(forms2, None, ov, register)[0][0], True)
+check(ov.was_checked(forms2[0]), "第一輪按過整頁無異常：第二輪看得出已人工檢查")
+ov.set_page(core.match(forms2, None, ov, register)[0][0], False)
 
 section("報表")
 out = w / "第一輪.xlsx"

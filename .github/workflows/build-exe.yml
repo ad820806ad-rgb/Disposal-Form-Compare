@@ -1,0 +1,118 @@
+# 在 Windows 上打包 exe（和 打包exe.bat 相同的步驟），結果放在這次執行的 Artifacts 下載
+name: 打包 exe
+
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 18 * * 0"  # 每週一 02:00（台北）跑一次真的辨識
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 安裝套件
+        run: |
+          python -m pip install -q -r requirements.txt
+          python -m pip install -q pyinstaller
+      - name: 打包
+        shell: cmd
+        run: |
+          chcp 65001 >nul
+          python -m PyInstaller --noconfirm --clean --windowed --log-level WARN ^
+            --name "報廢需求單比對" --icon "%CD%\icon.ico" --add-data "%CD%\icon.ico;." ^
+            --collect-all winrt --collect-data docx --hidden-import "報廢比對" --hidden-import "標籤" --paths . ^
+            --workpath build --specpath build --distpath "發佈" 比對介面.py || exit /b 1
+          del /q "發佈\報廢需求單比對\_internal\cv2\opencv_videoio_ffmpeg*.dll" 2>nul
+          rmdir /s /q "發佈\報廢需求單比對\_internal\pymupdf\layout\resources\onnx" 2>nul
+          python 寫入使用說明.py "發佈\報廢需求單比對" || exit /b 1
+          mkdir "發佈\報廢需求單比對\報廢登錄書籤" 2>nul
+          copy /y "報廢登錄書籤\安裝書籤.html" "發佈\報廢需求單比對\報廢登錄書籤\" >nul
+          if not exist "發佈\報廢需求單比對\報廢需求單比對.exe" exit /b 1
+          exit /b 0
+      - name: 確認程式能載入（匯入核心模組）
+        run: python -c "import 報廢比對, 比對介面; print('import ok')"
+      - name: 介面自動測試（假資料：審核、快捷鍵、拖移、視窗大小，並截圖）
+        timeout-minutes: 5
+        run: python tests/ui_smoke.py smoke_shots
+      - name: 打包的 exe 能開啟（開 8 秒後自動關閉）
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "發佈\報廢需求單比對\報廢需求單比對.exe" -ArgumentList "--smoke-exit","8" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "exe 90 秒內沒有關閉（可能啟動時出錯）" }
+          if ($p.ExitCode -ne 0) { throw "exe 結束碼 $($p.ExitCode)" }
+          Write-Host "exe 正常啟動、關閉"
+          # 試開時產生的設定檔、資料夾不要放進發佈檔
+          Remove-Item -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\介面設定.json", "發佈\報廢需求單比對\人工確認紀錄.json", "發佈\報廢需求單比對\錯字對照表.json"
+          foreach ($d in "需求單掃描", "減損單", "清冊", "辨識暫存") { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\$d" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 介面測試截圖
+          path: smoke_shots
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: 讀版本（比對介面.py 的 VERSION）
+        shell: bash
+        run: echo "VERSION=$(python -c 'import re,io;print(re.search(r"^VERSION = \"([^\"]+)\"", io.open("比對介面.py",encoding="utf-8").read(), re.M).group(1))')" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 報廢需求單比對_v${{ env.VERSION }}
+          path: 發佈/報廢需求單比對
+          retention-days: 14
+
+  # 原 repo 的測試（真的點擊）：用存好的辨識結果，不用裝 OCR，約 2～3 分鐘
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 安裝套件
+        run: python -m pip install -q -r requirements.txt
+      - name: 螢幕改成 1920×1080（預設 1024×768 太小）
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: 原 repo 的自動測試（真的移動滑鼠、按鍵盤；假資料、存好的辨識結果）
+        env:
+          TEST_OCR: fixture
+        run: python 測試/跑全部測試.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 原repo測試輸出
+          path: 測試/輸出
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # 真的辨識假需求單（要裝繁中 OCR，約 15 分鐘）：每週一次，或在 Actions 頁面手動執行
+  ocr:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 安裝套件
+        run: python -m pip install -q -r requirements.txt
+      - name: 安裝繁體中文 OCR
+        shell: pwsh
+        run: |
+          $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~zh-TW~0.0.1.0"
+          if ($cap.State -ne "Installed") { Add-WindowsCapability -Online -Name "Language.OCR~~~zh-TW~0.0.1.0" | Out-Null }
+      - name: 核心測試（真的辨識）
+        env:
+          TEST_OCR: real
+        run: python 測試/跑全部測試.py 核心 整套

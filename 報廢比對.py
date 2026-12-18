@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unicodedata
@@ -211,6 +212,12 @@ REGISTER_COLUMNS = {
     "購置日期": ["購置日期"],
     "入帳日期": ["入帳日期"],
 }
+# 不比對、只拿來印標籤的欄位
+REGISTER_EXTRA = {
+    "保管單位": ["保管單位"],
+    "保管人": ["保管人"],
+    "可報廢日期": ["可報廢日期"],
+}
 HEADER_SCAN_ROWS = 10
 
 
@@ -273,7 +280,7 @@ def read_register(path: Path) -> list[RegisterItem]:
                 header = heads
                 kind = "財產" if "財產編號" in heads else "物品"
                 cols = {}
-                for fname, names in REGISTER_COLUMNS.items():
+                for fname, names in {**REGISTER_COLUMNS, **REGISTER_EXTRA}.items():
                     for n in names:
                         if n in heads:
                             cols[fname] = heads.index(n)
@@ -327,13 +334,18 @@ def load_register(paths) -> Register | None:
 _engine = None
 
 
+class OcrUnavailable(RuntimeError):
+    """這台電腦不能辨識（沒有繁體中文 OCR 語言）：每一頁都會失敗，整批停下來，不逐頁標記。"""
+
+
 def ocr_words(gray: np.ndarray):
     """回傳 [(text, x, y, w, h)]，每個 word 一筆，依行序。"""
     global _engine
     if _engine is None:
         _engine = OcrEngine.try_create_from_language(Language("zh-Hant-TW"))
         if _engine is None:
-            sys.exit("錯誤：此電腦沒有安裝繁體中文 OCR 語言（設定 > 時間與語言 > 語言 > 中文(台灣) > 選用功能：光學字元辨識）。")
+            # 以前用 sys.exit：在介面的背景執行緒裡只會讓執行緒默默結束，畫面一直停在「辨識中」
+            raise OcrUnavailable("此電腦沒有安裝繁體中文 OCR 語言（設定 > 時間與語言 > 語言 > 中文(台灣) > 選用功能：光學字元辨識）。")
 
     async def run():
         dw = DataWriter()
@@ -374,17 +386,72 @@ def deskew(gray: np.ndarray) -> np.ndarray:
     return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_LINEAR, borderValue=255)
 
 
-def ocr_cell(crop: np.ndarray, stretch: float = 1.0) -> str:
-    """單獨辨識一個儲存格：去框線、加白邊。
+def ocr_cell(crop: np.ndarray, stretch: float = 1.0, prep: bool = True) -> str:
+    """單獨辨識一個儲存格。prep：先做前處理（prep_cell：去格線、底色，轉黑白、放大）。
     stretch>1 會把字橫向拉寬：中文 OCR 常把緊靠的「01」誤認成「叭」，拉開字距可避免。"""
-    h, w = crop.shape
-    m = max(4, int(min(h, w) * 0.06))
-    c = crop[m:h - m, m:w - m]
-    if c.size == 0 or c.min() > 160:  # 空白格
-        return ""
+    if prep:
+        c = prep_cell(crop)
+        if c is None:
+            return ""
+    else:
+        h, w = crop.shape
+        m = max(4, int(min(h, w) * 0.06))
+        c = crop[m:h - m, m:w - m]
+        if c.size == 0 or c.min() > 160:  # 空白格
+            return ""
     c = cv2.resize(c, None, fx=stretch, fy=1.0, interpolation=cv2.INTER_CUBIC)
     c = cv2.copyMakeBorder(c, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
     return join_words(ocr_words(c))
+
+
+PREP_TEXT_HEIGHT = 56  # 前處理後字的高度（像素）：太小的字放大到這個高度，OCR 比較準
+
+
+def prep_cell(crop: np.ndarray):
+    """辨識前處理：只留欄位裡的字。
+    1. 去掉邊緣（格線常常壓到格子裡）
+    2. 自適應二值化：底色（灰底、黃底、陰影）變白，字變黑
+    3. 去掉橫、直的長線（格線、底線）和小雜點
+    4. 裁到字的範圍，字太小就放大到約 PREP_TEXT_HEIGHT 像素高
+    回傳白底黑字的灰階圖；空白格回傳 None。"""
+    if crop is None or crop.size == 0:
+        return None
+    h, w = crop.shape
+    m = max(3, int(min(h, w) * 0.04))
+    c = crop[m:h - m, m:w - m]
+    if c.size == 0 or c.min() > 160:
+        return None
+    ch, cw = c.shape
+    block = max(15, (min(ch, cw) // 2) | 1)
+    ink = cv2.adaptiveThreshold(c, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block, 12)
+    ink &= (c < 200).astype(np.uint8) * 255  # 很淺的底色、陰影不算字
+    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(25, int(cw * 0.45)), 1)))
+    lines |= cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(25, int(ch * 0.8)))))
+    ink &= ~cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    keep = np.zeros_like(ink)
+    min_area = max(4, int(ch * ch * 0.002))
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] >= min_area:
+            keep[lab == i] = 255
+    ys, xs = np.nonzero(keep)
+    if len(ys) == 0:
+        return None
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    pad = 6
+    y0, x0 = max(0, y0 - pad), max(0, x0 - pad)
+    y1, x1 = min(ch, y1 + pad), min(cw, x1 + pad)
+    # 字的部分保留原本的灰階（邊緣比較平滑），其他地方全白；再把字拉到接近全黑
+    near = cv2.dilate(keep, np.ones((3, 3), np.uint8)) > 0
+    g = np.where(near, c, 255).astype(np.float32)
+    lo = float(np.percentile(c[keep > 0], 10))
+    g = np.clip((g - lo) * 255.0 / max(1.0, 235.0 - lo), 0, 255).astype(np.uint8)
+    out = g[y0:y1, x0:x1]
+    text_h = y1 - y0 - 2 * pad
+    k = min(3.0, max(1.0, PREP_TEXT_HEIGHT / max(1, text_h)))
+    if k > 1.01:
+        out = cv2.resize(out, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    return out
 
 
 def find_cells(gray: np.ndarray):
@@ -426,6 +493,7 @@ class FormResult:
     ocr_key: str = ""                            # 辨識當下的編號-分號；人工更正後仍用它識別這一頁
     orig: dict = field(default_factory=dict)     # 人工更正過的欄位 -> (原辨識值, 原落選值)
     locked: bool = False                         # 編號、分號經人工確認（更正視窗按了確定）：比對時不猜別的編號
+    error: str = ""                              # 辨識這頁時發生錯誤（這頁標成需確認，其他頁照常辨識；不存進暫存，下次重試）
 
     @property
     def key(self):
@@ -571,11 +639,15 @@ def extract_form(gray: np.ndarray, debug: bool = False):
         crops[fname] = gray[y:y + ch, x:x + cw]
         page_txt = cell_text[j]
         if fname in NUMERIC_FIELDS:
-            # 數字欄位辨識三次（整頁、單格拉寬 1.6 倍、2.2 倍）再投票
-            reads = [page_txt] + [ocr_cell(crops[fname], s) for s in (1.6, 2.2)]
+            # 數字欄位辨識四次（整頁、單格原圖拉寬 1.6 倍、前處理後拉寬 1.6、2.2 倍）再投票
+            reads = [page_txt, ocr_cell(crops[fname], 1.6, prep=False)] + [ocr_cell(crops[fname], s) for s in (1.6, 2.2)]
             values[fname], alts[fname] = vote(fname, reads)
         else:
-            values[fname] = page_txt if page_txt.strip() else ocr_cell(crops[fname])
+            # 文字欄位：整頁辨識為主；前處理後的單格辨識結果不同時當作備選（和清冊相符時會提示「其中一次相符」）
+            cell_txt = ocr_cell(crops[fname])
+            values[fname] = page_txt if page_txt.strip() else cell_txt
+            if cell_txt.strip() and norm_text(cell_txt) != norm_text(values[fname]):
+                alts[fname] = [cell_txt]
 
     boxes = {fname: (cells[lab], cells[j]) for fname, (lab, j) in found.items()}
     vis = None
@@ -627,17 +699,78 @@ def process_page(page, file_name: str, pno: int, debug_dir: Path | None = None, 
     return r
 
 
+def failed_page(file_name: str, pno: int, err: BaseException | str, page=None) -> FormResult:
+    """辨識失敗的頁：標成需確認（ok=False），盡量附上預覽圖讓使用者看紙本。"""
+    msg = err if isinstance(err, str) else f"{type(err).__name__}: {err}"
+    r = FormResult(file_name, pno, error=msg,
+                   note=f"這頁辨識失敗（{msg}），其他頁照常處理；請重新執行再試一次，或看掃描圖人工確認")
+    if page is not None:
+        try:
+            dpi = max(30, int(PREVIEW_WIDTH / max(1.0, page.rect.width) * 72))
+            pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
+            r.preview = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w).copy()
+            r.scale = r.preview.shape[1] / (page.rect.width / 72 * DPI)
+        except Exception:
+            pass  # 連預覽圖都轉不出來：只顯示錯誤訊息
+    return r
+
+
+def safe_process_page(doc, pno: int, file_name: str, debug_dir: Path | None = None, on_render=None) -> FormResult:
+    """辨識第 pno 頁（從 1 起算）；這頁出錯時回傳 failed_page，不中斷整批。
+    OcrUnavailable（電腦不能辨識）每一頁都會失敗，照樣往外丟。"""
+    page = None
+    try:
+        page = doc.load_page(pno - 1)
+        return process_page(page, file_name, pno, debug_dir, on_render)
+    except OcrUnavailable:
+        raise
+    except Exception as e:  # 掃描檔壞頁、影像處理或 OCR 例外等
+        return failed_page(file_name, pno, e, page)
+
+
+def open_forms(path: Path):
+    """準備辨識一份掃描檔：回傳 (暫存鍵, 完整暫存或 None, 已辨識的頁 {頁碼: FormResult}, 文件或 None, 錯誤或 None)。
+    有完整暫存就不開 PDF；沒有的話把上次中斷前辨識好的頁讀出來，只辨識剩下的。"""
+    try:
+        key = cache_key(path)
+    except OSError as e:
+        return None, None, {}, None, e
+    cached = load_cached_forms(path, key)
+    if cached is not None:
+        return key, cached, {}, None, None
+    try:
+        doc = pymupdf.open(path)
+    except Exception as e:  # 檔案壞掉、不是 PDF
+        return key, None, {}, None, e
+    return key, None, load_page_cache(path.name, key), doc, None
+
+
 def read_forms(path: Path, debug_dir: Path | None) -> list[FormResult]:
-    cached = None if debug_dir else load_cached_forms(path)
+    if debug_dir:  # 要輸出格線圖：一律重新辨識
+        key, cached, done, doc, err = cache_key(path), None, {}, None, None
+        try:
+            doc = pymupdf.open(path)
+        except Exception as e:
+            err = e
+    else:
+        key, cached, done, doc, err = open_forms(path)
     if cached is not None:
         print(f"  （沿用之前的辨識結果，共 {len(cached)} 頁）")
         return cached
+    if err is not None:
+        print(f"  {path.name} 打不開：{err}")
+        return [failed_page(path.name, 1, f"檔案打不開：{err}")]
+    if done:
+        print(f"  （上次辨識到一半，沿用已完成的 {len(done)} 頁）")
     results = []
-    for pno, page in enumerate(pymupdf.open(path), 1):
-        r = process_page(page, path.name, pno, debug_dir)
+    for pno in range(1, doc.page_count + 1):
+        r = done.get(pno)
+        if r is None:
+            r = safe_process_page(doc, pno, path.name, debug_dir)
+            save_page_cache(key, r)
         results.append(r)
         print(f"  {path.name} 第{pno}頁：{'編號 ' + r.key if r.ok else r.note}")
-    save_cached_forms(path, results)
+    save_cached_forms(path, results, key)
     for r in results:
         r.preview = None  # 命令列模式不需要預覽圖，省記憶體
     return results
@@ -647,14 +780,41 @@ def read_forms(path: Path, debug_dir: Path | None) -> list[FormResult]:
 # 第一輪檢查和第二輪比對之間隔了登錄系統、下載減損單，可能已經關過程式；
 # 辨識結果依掃描檔內容存起來，同一份掃描檔第二次不用重新辨識。
 # 格式：一個 zip（meta.json＋PNG 圖），不用 pickle，暫存檔被換掉也不會執行任何程式碼。
+# 辨識中每做完一頁就先存到「<雜湊>.part」資料夾（p頁碼.json＋PNG），中途停止、當機或關掉程式，
+# 下次只辨識剩下的頁；整份做完才合併成 zip、刪掉 .part。辨識失敗的頁不存，下次會重試。
 
 CACHE_DIR = "辨識暫存"
 CACHE_VERSION = 1
 
 
-def _cache_file(pdf: Path) -> Path:
-    h = hashlib.sha1(Path(pdf).read_bytes()).hexdigest()
-    return HERE / CACHE_DIR / f"{h}.zip"
+def cache_key(pdf: Path) -> str:
+    """掃描檔內容的雜湊（檔名改了也認得；內容換了就重新辨識）。"""
+    h = hashlib.sha1()
+    with open(pdf, "rb") as fp:
+        for chunk in iter(lambda: fp.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cache_file(pdf: Path, key: str | None = None) -> Path:
+    return HERE / CACHE_DIR / f"{key or cache_key(pdf)}.zip"
+
+
+def _part_dir(key: str) -> Path:
+    return HERE / CACHE_DIR / f"{key}.part"
+
+
+def _page_meta(f: FormResult) -> dict:
+    values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值（人工更正另存在人工確認紀錄）
+    alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
+    return dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
+                scale=f.scale, note=f.note, ocr_key=f.ocr_key)
+
+
+def _form_from_meta(name: str, m: dict) -> FormResult:
+    return FormResult(name, m["page"], ok=m["ok"], values=m["values"], alts=m["alts"],
+                      boxes={k: tuple(tuple(b) for b in v) for k, v in m["boxes"].items()},
+                      scale=m["scale"], note=m["note"], ocr_key=m["ocr_key"])
 
 
 def _png(img) -> bytes:
@@ -665,19 +825,71 @@ def _unpng(b: bytes):
     return cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_GRAYSCALE)
 
 
-def save_cached_forms(pdf: Path, forms: list[FormResult]):
+def save_page_cache(key: str | None, f: FormResult):
+    """辨識完一頁就存起來（中斷後可以接著做）。辨識失敗的頁不存。"""
+    if not key or f.error:
+        return
     try:
-        out = _cache_file(pdf)
+        d = _part_dir(key)
+        d.mkdir(parents=True, exist_ok=True)
+        fields = list(FORM_FIELDS)
+        if f.preview is not None:
+            (d / f"p{f.page}.png").write_bytes(_png(f.preview))
+        for fname, img in f.crops.items():
+            if img is not None and img.size:
+                (d / f"p{f.page}_{fields.index(fname)}.png").write_bytes(_png(img))
+        # json 最後寫（先寫暫存檔再改名）：有 json 就代表這頁的圖都存好了
+        tmp = d / f"p{f.page}.json.tmp"
+        tmp.write_text(json.dumps({"version": CACHE_VERSION, **_page_meta(f)}, ensure_ascii=False), "utf-8")
+        os.replace(tmp, d / f"p{f.page}.json")
+    except OSError:
+        pass  # 暫存只是加速，存不了不影響結果
+
+
+def load_page_cache(name: str, key: str | None) -> dict[int, FormResult]:
+    """上次辨識到一半存下來的頁 {頁碼: FormResult}；沒有或壞掉的頁就略過（重新辨識）。"""
+    out = {}
+    if not key:
+        return out
+    d = _part_dir(key)
+    if not d.is_dir():
+        return out
+    fields = list(FORM_FIELDS)
+    for js in d.glob("p*.json"):
+        try:
+            m = json.loads(js.read_text("utf-8"))
+            if m.get("version") != CACHE_VERSION:
+                continue
+            f = _form_from_meta(name, m)
+            png = d / f"p{f.page}.png"
+            if png.exists():
+                f.preview = _unpng(png.read_bytes())
+            for j, fname in enumerate(fields):
+                c = d / f"p{f.page}_{j}.png"
+                if c.exists():
+                    f.crops[fname] = _unpng(c.read_bytes())
+            out[f.page] = f
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def save_cached_forms(pdf: Path, forms: list[FormResult], key: str | None = None):
+    """整份辨識完：合併成一個 zip。有辨識失敗的頁時不合併，保留逐頁暫存，下次只重試失敗的頁。"""
+    try:
+        key = key or cache_key(pdf)
+        if any(f.error for f in forms):
+            for f in forms:
+                save_page_cache(key, f)  # 確保成功的頁都在逐頁暫存裡
+            return
+        out = _cache_file(pdf, key)
         out.parent.mkdir(exist_ok=True)
         fields = list(FORM_FIELDS)
         meta = []
         tmp = out.with_suffix(".tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:  # PNG 已經壓過
             for i, f in enumerate(forms):
-                values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值
-                alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
-                meta.append(dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
-                                 scale=f.scale, note=f.note, ocr_key=f.ocr_key))
+                meta.append(_page_meta(f))
                 if f.preview is not None:
                     z.writestr(f"p{i}.png", _png(f.preview))
                 for fname, img in f.crops.items():
@@ -685,13 +897,14 @@ def save_cached_forms(pdf: Path, forms: list[FormResult]):
                         z.writestr(f"p{i}_{fields.index(fname)}.png", _png(img))
             z.writestr("meta.json", json.dumps({"version": CACHE_VERSION, "pages": meta}, ensure_ascii=False))
         os.replace(tmp, out)
+        shutil.rmtree(_part_dir(key), ignore_errors=True)
     except OSError:
         pass  # 暫存只是加速，存不了不影響結果
 
 
-def load_cached_forms(pdf: Path) -> list[FormResult] | None:
+def load_cached_forms(pdf: Path, key: str | None = None) -> list[FormResult] | None:
     try:
-        p = _cache_file(pdf)
+        p = _cache_file(pdf, key)
         if not p.exists():
             return None
         fields = list(FORM_FIELDS)
@@ -702,9 +915,7 @@ def load_cached_forms(pdf: Path) -> list[FormResult] | None:
                 return None
             names = set(z.namelist())
             for i, m in enumerate(d["pages"]):
-                f = FormResult(Path(pdf).name, m["page"], ok=m["ok"], values=m["values"], alts=m["alts"],
-                               boxes={k: tuple(tuple(b) for b in v) for k, v in m["boxes"].items()},
-                               scale=m["scale"], note=m["note"], ocr_key=m["ocr_key"])
+                f = _form_from_meta(Path(pdf).name, m)
                 if f"p{i}.png" in names:
                     f.preview = _unpng(z.read(f"p{i}.png"))
                 for j, fname in enumerate(fields):
@@ -723,8 +934,9 @@ CONFIRMED = "已確認無誤"  # 程式判定有問題，但使用者檢查後�
 FIXED = "已修改"          # 需求單確實有錯，使用者已在紙本上改好
 EXCLUDED = "已抽除"       # 誤放進來、已抽出的需求單：不列入比對與統計
 NOTREG = "無法登錄"       # 系統登錄不了（多半之前已報廢過）：不列入比對，減損單上也不會有
-SKIPPED = (EXCLUDED, NOTREG)
-RANK = {EXCLUDED: -1, NOTREG: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
+REDUCED = "已減損"        # 清冊上資料狀態是「已減損」：已經報廢過，不用登錄系統（第 3 步查當時單號）
+SKIPPED = (EXCLUDED, NOTREG, REDUCED)
+RANK = {EXCLUDED: -1, NOTREG: -1, REDUCED: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
 STATUSES = (OK, CONFIRMED, FIXED, CHECK, DIFF)
 
 
@@ -784,9 +996,23 @@ def same(fname, x, y):
         return OK
     if fname == "名稱" and (b.startswith(a + "/") or a.startswith(b + "/")):  # 「名稱/別名」
         return OK
-    if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.6 and re.search(_CJK, a + b):
-        return CHECK
+    if a and b and near(a, b):
+        return CHECK  # 近似：多半是辨識錯字，要人確認（不自動當成一致）
     return DIFF
+
+
+_OCR_LOOKALIKE = str.maketrans({"O": "0", "o": "0", "Q": "0", "D": "0", "I": "1", "l": "1", "L": "1", "|": "1", "i": "1",
+                                "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2", "G": "6", " ": "", "　": ""})
+
+
+def near(a: str, b: str) -> bool:
+    """文字欄位「近似」（多半是辨識錯字，要人確認）：
+    - 有中文：相似度 ≥ 0.6（差一兩個字）
+    - 英數字（型式、廠牌）：只差在辨識常搞混的字（O/0、l/1、S/5、B/8…）或空白；
+      數字本身不同（AB-123 和 AB-124）是真的不同，不算近似"""
+    if re.search(_CJK, a + b):
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
+    return a.translate(_OCR_LOOKALIKE).upper() == b.translate(_OCR_LOOKALIKE).upper()
 
 
 def compare_field(fname, form_val, item: LedgerItem | None, reg: "RegisterItem | None" = None):
@@ -823,8 +1049,79 @@ def compare_field(fname, form_val, item: LedgerItem | None, reg: "RegisterItem |
     res = DIFF if DIFF in fails.values() else CHECK
     why = f"需求單與{'、'.join(fails)}不同"
     if res == CHECK:
-        why += "；差異很小，可能是辨識誤差，請看掃描圖確認"
+        why = f"近似：需求單和{'、'.join(fails)}只差一點，多半是辨識錯字；看掃描圖沒問題就按「欄位無異常」"
     return disp, lv, rv, res, why
+
+
+# ---------------------------------------------------------------- 錯字對照表
+
+TYPO_FILE = "錯字對照表.json"
+TEXT_FIELDS = ("名稱", "廠牌", "型式")  # 只有文字欄位會自動更正；編號、分號、單價、日期一律要完全一致
+
+
+class Typos:
+    """辨識錯字對照表：{欄位: {辨識結果: 正確值}}，存在程式旁的 錯字對照表.json（可以用記事本改）。
+
+    使用者把文字欄位標成「無異常」（掃描圖上的字其實是對的，只是辨識錯）時，
+    記下「辨識結果 → 清冊（或減損單）上的值」；下次辨識出一樣的錯字就自動更正，並在說明寫「已自動更正」。"""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path
+        self.map: dict[str, dict[str, str]] = {}
+        if path and path.exists():
+            try:
+                d = json.loads(path.read_text(encoding="utf-8"))
+                self.map = {f: {str(k): str(v) for k, v in (d.get(f) or {}).items()} for f in TEXT_FIELDS}
+            except (OSError, ValueError, AttributeError):
+                self.map = {}
+
+    def fix(self, fname, text):
+        """有對照就回傳正確值，沒有回傳 None。"""
+        if fname not in TEXT_FIELDS or not text:
+            return None
+        return self.map.get(fname, {}).get(norm_text(text))
+
+    def learn(self, fname, wrong, right) -> bool:
+        """記下一筆錯字。差太多的（相似度 < 0.5，多半不是辨識錯字，例如別名）不記。"""
+        w, r = norm_text(wrong), (right or "").strip()
+        if fname not in TEXT_FIELDS or not w or not r or w == norm_text(r):
+            return False
+        if difflib.SequenceMatcher(None, w, norm_text(r)).ratio() < 0.5:
+            return False
+        if self.map.get(fname, {}).get(w) == r:
+            return False
+        self.map.setdefault(fname, {})[w] = r
+        return True
+
+    def save(self):
+        if not self.path:
+            return
+        data = {"說明": "辨識錯字對照表：欄位 → {辨識結果: 正確值}。可以直接刪改；整個檔案刪掉就重新開始記。"}
+        data.update({f: dict(sorted(m.items())) for f, m in self.map.items() if m})
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_typos() -> Typos:
+    return Typos(HERE / TYPO_FILE)
+
+
+def learn_typos(details, typos: Typos | None = None) -> int:
+    """從使用者確認無異常的欄位學錯字：details 是 (需求單, 減損單品項, 欄位, 需求單值, 減損單值, 結果, 說明, 清冊值)。
+    回傳新記的筆數（有新的就存檔）。"""
+    typos = typos or load_typos()
+    n = 0
+    for d in details:
+        f, _item, fname, _fv, lv, res, _why, rv = d[:8]
+        if res == OK or fname not in TEXT_FIELDS or fname in getattr(f, "orig", {}):
+            continue
+        raw = f.values.get(fname, "")
+        if raw and typos.fix(fname, raw):
+            continue  # 已經自動更正過
+        if typos.learn(fname, raw, rv if rv else lv):
+            n += 1
+    if n:
+        typos.save()
+    return n
 
 
 class Matcher:
@@ -833,7 +1130,10 @@ class Matcher:
     ledger 是 None 時是「第一輪檢查」：還沒登錄系統、沒有減損單，只和清冊比對，
     並檢查清冊上的資料狀態（不是現存的，多半已經報廢過，系統登錄不了）。"""
 
-    def __init__(self, ledger: list[LedgerItem] | None, register: "Register | None" = None):
+    def __init__(self, ledger: list[LedgerItem] | None, register: "Register | None" = None, typos: Typos | None = None,
+                 ov: "Overrides | None" = None):
+        self.typos = typos if typos is not None else load_typos()
+        self.ov = ov  # 第二輪：看哪些頁已登錄
         self.first_round = ledger is None
         self.by_key = {}
         for it in ledger or []:
@@ -857,58 +1157,66 @@ class Matcher:
             return (f, None, CHECK, f.note)
         if self.first_round:
             return self._check_register(f, details)
-        # 用 mkey 找減損單（分號前面的 0 不算）：人工更正時打「123」也對得上減損單的「0000123」
+        return self._check_ledger(f, details)
+
+    def _check_ledger(self, f: FormResult, details: list):
+        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」都在減損單上（編號、分號優先），
+        再把減損單的名稱、廠牌、型式、單價、購置日期和清冊對一下（次要，不一樣標「需確認」）。
+        減損單上有、但沒有任何已登錄頁對到的，會列在「減損單未對應」。"""
+        by_key, seen = self.by_key, self.seen
+        reg = self._reg_lookup(f.values.get("編號"), f.values.get("分號"))
+        if reg is not None and is_reduced_status(reg.status):
+            f.base = REDUCED
+            return reduced_row(f, reg)
+        registered = self.ov is None or self.ov.is_registered(f)
         cand = by_key.get(f.mkey)
         note = []
-        # 需求單的編號在清冊裡真的有這一件：同一批報廢的品項名稱、單價、購置日期常常完全相同，只差分號，
-        # 落選的辨識結果或「最接近的編號」多半是另一件真的品項 → 不換、不猜，照需求單的編號
-        # （使用者回報：編號對，卻撈到別件的清冊資料）。人工確認過編號的也一樣
-        own_reg = self._reg_lookup(f.values.get("編號"), f.values.get("分號"))
-        guess = not f.locked and own_reg is None
-        if not cand and guess:  # 落選的辨識結果中有對得上的 → 多半是辨識誤差
-            alt = next((k for k in f.alt_mkeys() if k in by_key), None)
-            if alt:
-                cand = by_key[alt]
-                note.append(f"編號辨識不穩定（{f.key} 或 {cand[0].key}），已依 {cand[0].key} 比對，請看圖確認")
-        close = []
-        if not cand and guess:
-            # 同一批財產編號常只差一碼，不能只看編號像不像；
-            # 名稱、單價、購置日期都相符，才判斷是「編號寫錯」。
-            # 人工確認過編號／分號的不猜：照使用者給的編號，減損單沒有就說沒有，清冊也用這個編號查
-            close = difflib.get_close_matches(f.mkey, list(by_key), n=5, cutoff=0.85)
-            same_item = [k for k in close
-                         if all((compare_field(fn, f.values.get(fn), by_key[k][0]) or (0, 0, 0, OK))[3] == OK
-                                for fn in ("名稱", "單價", "購置日期"))
-                         and not by_key[k][0].matched_by]
-            if same_item:
-                cand = by_key[same_item[0]]
-                note.append(f"減損單沒有 {f.key}；{cand[0].key} 的名稱、單價、購置日期都相符，編號或分號可能寫錯")
-
-        if cand:
-            item = cand[0]
-            if len(cand) > 1:
-                note.append(f"減損單中有 {len(cand)} 筆相同編號")
-            item.matched_by.append(f)
-            if f.mkey in seen:
-                note.append(f"與 {seen[f.mkey]} 的需求單編號重複")
-            seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
-            reg = self._reg_lookup(item.item_id, item.sub_no)
-            worst = OK if not note else CHECK
-            if self.register is not None and reg is None:
-                note.append("清冊中找不到此品項，入帳日期未比對")  # 只附註，不影響判定
-        else:
-            item = None
-            hint = f"（最接近的編號：{'、'.join(by_key[k][0].key for k in close[:3])}，但其他欄位不符，應不是同一件）" if close else ""
-            msg = f"減損單中找不到此編號 {f.key}{hint}"
-            reg = own_reg
-            if self.register is not None:
-                msg += "；清冊有此品項，各欄位改與清冊比對" if reg else "；清冊也找不到"
-            if reg is None:
-                return (f, None, DIFF, msg)
-            note.append(msg)
-            worst = DIFF
-        f.base = worst  # 欄位以外的問題（編號重複、找不到等），人工確認時需要
-        return self._fields(f, item, reg, worst, note, details)
+        if f.mkey in seen:
+            note.append(f"與 {seen[f.mkey]} 的編號重複")
+        seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+        if not cand:
+            msg = (f"減損單上沒有 {f.key}：已登錄，卻不在減損單裡（漏掉了？）" if registered else
+                   f"減損單上沒有 {f.key}，第 2 步也沒有登錄成功的紀錄：請確認有沒有登錄")
+            for fname in ("編號", "分號"):
+                details.append((f, None, fname, f.values.get(fname, ""), None, DIFF, "減損單上沒有這筆",
+                                register_value(fname, reg)))
+            f.base = DIFF
+            return (f, None, DIFF, "；".join([msg, *note]))
+        item = cand[0]
+        if len(cand) > 1:
+            note.append(f"減損單中有 {len(cand)} 筆相同編號")
+        item.matched_by.append(f)
+        worst = CHECK if note else OK
+        if not registered:  # 減損單上有就表示登錄了（可能是自己在系統裡登錄的），只附註
+            note.append("第 2 步沒有登錄成功的紀錄，但減損單上有這筆")
+        tag = "已登錄" if registered else "需求單"
+        for fname in ("編號", "分號"):  # 主要：編號、分號對得上
+            why = f"{tag}的品項在減損單上"
+            if fname in f.orig:
+                why += f"；已人工更正，原辨識「{f.orig[fname][0]}」"
+            elif f.locked:
+                why += "；已人工確認"
+            details.append((f, item, fname, f.values.get(fname, ""), ledger_value(fname, item), OK,
+                            why, register_value(fname, reg)))
+        if self.register is not None and reg is None:
+            note.append("清冊中找不到此品項，名稱、單價、日期未比對")
+        minor = []
+        for fname in ("名稱", "廠牌", "型式", "單價", "購置日期"):  # 次要：減損單和清冊的內容
+            lv, rv = ledger_value(fname, item), register_value(fname, reg)
+            if lv is None or rv is None:
+                continue
+            if fname == "單價" and parse_number(rv) is not None:
+                rv = fmt_num(parse_number(rv))
+            r = OK if not norm_text(lv) and not norm_text(rv) else same(fname, lv, rv)
+            res, why = (OK, "") if r == OK else (CHECK, "次要：減損單和清冊不同，請核對")
+            if res != OK:
+                minor.append(fname)
+            details.append((f, item, fname, "", lv, res, why, rv))
+        if minor:
+            note.append(f"次要：減損單和清冊的{'、'.join(minor)}不同")
+            worst = CHECK
+        f.base = worst
+        return (f, item, worst, "；".join(note))
 
     def _check_register(self, f: FormResult, details: list):
         """第一輪：只和清冊比對。"""
@@ -938,6 +1246,9 @@ class Matcher:
             note.append(f"與 {self.seen[f.mkey]} 的需求單編號重複")
         self.seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
         worst = CHECK if note else OK
+        if is_reduced_status(reg.status):
+            f.base = REDUCED
+            return reduced_row(f, reg)
         if reg.status and "現存" not in reg.status:
             note.append(f"清冊上資料狀態為「{reg.status}」，可能已經報廢過，系統會登錄不了")
             worst = DIFF
@@ -947,10 +1258,15 @@ class Matcher:
     def _fields(self, f, item, reg, worst, note, details):
         """逐欄比對，結果加進 details；回傳整頁的 row。"""
         for fname in FORM_FIELDS:
-            out = compare_field(fname, f.values.get(fname), item, reg)
+            raw = f.values.get(fname)
+            auto = None if fname in f.orig else self.typos.fix(fname, raw)  # 人工更正過的不動
+            out = compare_field(fname, auto or raw, item, reg)
             if out is None:
                 continue  # 減損單、清冊都沒有這個欄位
             fv, lv, rv, res, why = out
+            if auto:
+                why = "；".join(x for x in (why, f"已自動更正：辨識「{raw}」→「{auto}」（錯字對照表）") if x)
+                note.append(f"{fname}已自動更正（辨識「{raw}」→「{auto}」）")
             if res == DIFF and any((compare_field(fname, a, item, reg) or (0, 0, 0, DIFF))[3] == OK
                                    for a in f.alts.get(fname, [])):
                 res, why = CHECK, "多次辨識結果不同，其中一次相符，請看掃描圖確認"
@@ -982,6 +1298,16 @@ def notreg_row(f, reason=""):
     return (f, None, NOTREG, f"系統無法登錄{'（' + reason + '）' if reason else ''}，不列入比對")
 
 
+def is_reduced_status(status) -> bool:
+    """清冊 B 欄（資料狀態）是「已減損」。"""
+    st = str(status or "")
+    return "減損" in st and "現存" not in st
+
+
+def reduced_row(f, reg=None):
+    return (f, None, REDUCED, "清冊上資料狀態為「已減損」：已經報廢過，不用登錄系統；第 3 步查當時的減損單號")
+
+
 def skip_row(f, ov: "Overrides | None"):
     """抽除或標記無法登錄的頁面回傳對應的 row；要比對的回傳 None。"""
     if ov is None:
@@ -999,7 +1325,7 @@ def match(forms: list[FormResult], ledger: list[LedgerItem] | None, ov: "Overrid
     抽除、無法登錄的頁面不參與比對（也不會佔用減損單品項）；人工更正的編號、分號會先套用。"""
     for it in ledger or []:
         it.matched_by = []
-    m = Matcher(ledger, register)
+    m = Matcher(ledger, register, ov=ov)
     rows, details = [], []
     for f in forms:
         if ov is not None:
@@ -1028,6 +1354,7 @@ class Overrides:
         self.path = path
         self.pages, self.fields, self.excluded, self.fixed = {}, {}, {}, {}
         self.notreg, self.keys, self.registered = {}, {}, {}
+        self.docs = {}  # 已減損頁查到的當時單號（無法登錄的存在 notreg 裡）
         if path and path.exists():
             try:
                 d = json.loads(path.read_text("utf-8"))
@@ -1035,6 +1362,7 @@ class Overrides:
                 self.excluded, self.fixed = d.get("excluded", {}), d.get("fixed", {})
                 self.notreg, self.keys = d.get("notreg", {}), d.get("keys", {})
                 self.registered = d.get("registered", {})
+                self.docs = d.get("docs", {})
             except (ValueError, OSError):
                 pass
 
@@ -1081,13 +1409,15 @@ class Overrides:
         """(單號, 案名, 入帳日期, 備註)；還沒查過是空字串。"""
         v = self.notreg.get(self.excl_sig(f))
         if not isinstance(v, dict):
+            v = self.docs.get(self.excl_sig(f))
+        if not isinstance(v, dict):
             return "", "", "", ""
         return v.get("doc_no", ""), v.get("doc_name", ""), v.get("doc_date", ""), v.get("doc_note", "")
 
     def set_notreg_doc(self, f, no: str, date: str, note: str, name: str = "", save: bool = True):
         v = self.notreg.get(self.excl_sig(f))
-        if not isinstance(v, dict):
-            return False
+        if not isinstance(v, dict):  # 不是無法登錄（已減損的頁）：另外存
+            v = self.docs.setdefault(self.excl_sig(f), {})
         v.update(doc_no=no, doc_name=name, doc_date=date, doc_note=note)
         if save:
             self.save()
@@ -1162,6 +1492,11 @@ class Overrides:
     def has_page(self, row):
         return self.page_sig(row) in self.pages
 
+    def was_checked(self, f) -> bool:
+        """這頁曾經按過「整頁無異常」（第一輪的標記也算：第二輪結果不同，標記不會套用，但可以註明已人工檢查）。"""
+        prefix = f"{f.file}|{f.page}|{f.key if f.ok else ''}|"
+        return any(k.startswith(prefix) for k in self.pages)
+
     def has_field(self, d):
         return self.field_sig(d) in self.fields
 
@@ -1192,7 +1527,7 @@ class Overrides:
         if self.path and not getattr(self, "_hold", 0):
             self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
                                              "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys,
-                                             "registered": self.registered},
+                                             "registered": self.registered, "docs": self.docs},
                                             ensure_ascii=False, indent=1), "utf-8")
 
 
@@ -1391,11 +1726,11 @@ LOOKUP_RESULT_HEADER = "#PTOOL減損單號結果"
 
 
 def lookup_list(rows):
-    """所有「無法登錄」頁的編號、分號（給書籤「查當時單號」）：重複的只列一次，同編號分號相連的合併成範圍。
+    """所有「無法登錄」「已減損」頁的編號、分號（給書籤「查當時單號」）：重複的只列一次，同編號分號相連的合併成範圍。
     回傳 (文字, 頁數, 品項數)。"""
     by_id, seen, pages = {}, set(), 0
     for f, _item, res, _note in rows:
-        if res != NOTREG or not f.ok:
+        if res not in (NOTREG, REDUCED) or not f.ok:
             continue
         pages += 1
         k = (norm_code(f.values.get("編號")), _sub(f.values.get("分號")))
@@ -1430,11 +1765,13 @@ def parse_lookup_results(text: str):
     return out
 
 
-def apply_lookup_results(forms, results, ov: "Overrides"):
-    """把查到的當時單號填進「無法登錄」的頁。回傳 (填了單號的頁數, 查不到單號的頁數, 對不到無法登錄頁的筆數)。"""
+def apply_lookup_results(forms, results, ov: "Overrides", reduced=()):
+    """把查到的當時單號填進「無法登錄」「已減損」的頁（reduced：已減損的頁）。
+    回傳 (填了單號的頁數, 查不到單號的頁數, 對不到這些頁的筆數)。"""
     by_key = {}
+    reduced = {id(f) for f in reduced}
     for f in forms:
-        if f.ok and ov.is_notreg(f) and not ov.is_excluded(f):
+        if f.ok and (ov.is_notreg(f) or id(f) in reduced) and not ov.is_excluded(f):
             by_key.setdefault((norm_code(f.values.get("編號")), _sub(f.values.get("分號"))), []).append(f)
     found = empty = missing = 0
     for item_id, sub, no, date, note, name in results:
@@ -1471,6 +1808,7 @@ FILL = {
     FIXED: PatternFill("solid", fgColor="E2F0D9"),
     EXCLUDED: PatternFill("solid", fgColor="E7E6E6"),
     NOTREG: PatternFill("solid", fgColor="E4DFEC"),
+    REDUCED: PatternFill("solid", fgColor="DDEFF0"),
 }
 HEAD_FILL = PatternFill("solid", fgColor="D9E1F2")
 
@@ -1494,15 +1832,16 @@ def _notreg_sheets(wb, notreg, ov):
     ws = _sheet(wb, "無法登錄", ["當時減損單號", "當時案名", "當時入帳日期", "掃描檔", "頁", "編號-分號",
                                  "標記時間", "原因", "查詢備註"], [22, 30, 14, 26, 5, 24, 18, 50, 30])
     last, shade = None, 1
-    for f, _item, _res, _note in rows:
+    for f, _item, res, _note in rows:
         no, name, date, note = doc(f)
         if gkey(f) != last:
             last, shade = gkey(f), 1 - shade
+        reason = "清冊上已減損（不用登錄）" if res == REDUCED else (ov.notreg_reason(f) if ov else "") or "系統無法登錄"
         ws.append([no, name, date, f.file, f.page, f.key if f.ok else "", ov.notreg_time(f) if ov else "",
-                   (ov.notreg_reason(f) if ov else "") or "系統無法登錄", note])
+                   reason, note])
         for c in range(1, 10):
             ws.cell(ws.max_row, c).fill = GROUP_FILLS[shade]
-        ws.cell(ws.max_row, 8).fill = FILL[NOTREG]
+        ws.cell(ws.max_row, 8).fill = FILL[res if res in FILL else NOTREG]
 
     # 依單號：一張單（單號＋案名）一列；同編號的分號合併成範圍
     groups = {}
@@ -1560,14 +1899,16 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     ws0 = wb.active
     ws0.title = "總覽"
     excluded = [r for r in rows if r[2] == EXCLUDED]
-    notreg = [r for r in rows if r[2] == NOTREG]
+    notreg = [r for r in rows if r[2] in (NOTREG, REDUCED)]  # 「無法登錄」工作表也列已減損的（一起查當時單號）
+    n_red = sum(1 for r in rows if r[2] == REDUCED)
     rows = [r for r in rows if r[2] not in SKIPPED]
     cnt = {k: sum(1 for r in rows if r[2] == k) for k in STATUSES}
     unmatched = [it for it in ledger if not it.matched_by]
     extra = "、".join(s for s in (f"{len(excluded)} 頁已抽除" if excluded else "",
-                                  f"{len(notreg)} 頁系統無法登錄" if notreg else "") if s)
+                                  f"{len(notreg) - n_red} 頁系統無法登錄" if len(notreg) - n_red else "",
+                                  f"{n_red} 頁清冊上已減損" if n_red else "") if s)
     summary = [  # (標題, 值, 底色)
-        ("檢查階段", "第一輪檢查（登錄系統前，和清冊比對）" if first_round else "第二輪比對（和減損單、清冊比對）", None),
+        ("檢查階段", "第一輪檢查（登錄系統前，和清冊比對）" if first_round else "第二輪比對（減損單和已登錄的品項比對）", None),
         ("產生時間", dt.datetime.now().strftime("%Y-%m-%d %H:%M"), None),
         ("需求單頁數", f"{len(rows)}（另有 {extra}，不列入）" if extra else len(rows), None),
         ("　全部一致", cnt[OK], OK),
@@ -1585,7 +1926,7 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     summary += [
         ("清冊品項數", len(register) if register is not None else "（未提供清冊，入帳日期未比對）", None),
         ("", "", None),
-        ("說明", "「不一致」：需求單、減損單、清冊之間的數字、日期、編號或文字不同，說明欄會寫出是哪一方不同。"
+        ("說明", "「不一致」：已登錄的品項不在減損單上（編號、分號對不到）。減損單和清冊的名稱、單價、日期不同時是「需確認」（次要）。"
          if not first_round else "「不一致」：需求單和清冊的數字、日期、編號或文字不同，或清冊上已不是現存。", None),
         ("", "「需確認」：辨識不確定或差異很小，請看「欄位明細」中的掃描圖判斷。", None),
         ("", "「已確認無誤」：程式判定有問題，但已由人工檢查標記為無異常（說明欄保留原判定）。", None),
@@ -1707,9 +2048,17 @@ def main():
         debug_dir = HERE / "debug"
         debug_dir.mkdir(exist_ok=True)
     forms = []
-    for p in form_files:
-        print(f"辨識需求單 {p.name} …")
-        forms += read_forms(p, debug_dir)
+    try:
+        for p in form_files:
+            print(f"辨識需求單 {p.name} …")
+            forms += read_forms(p, debug_dir)
+    except OcrUnavailable as e:
+        print(f"錯誤：{e}")
+        return 1
+    failed = [f for f in forms if f.error]
+    if failed:
+        print(f"注意：{len(failed)} 頁辨識失敗，已標成需確認（再執行一次會只重試這些頁）：" +
+              "、".join(f"{f.file} 第{f.page}頁" for f in failed[:10]) + ("…" if len(failed) > 10 else ""))
 
     # 套用之前在介面上做的抽除與人工確認
     ov = Overrides(HERE / OVERRIDE_FILE)

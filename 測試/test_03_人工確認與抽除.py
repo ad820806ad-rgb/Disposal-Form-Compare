@@ -4,7 +4,8 @@ from openpyxl import load_workbook
 
 from 共用 import HARD_PDF, FORMS_PDF, UI, check, eq, finish, has, section
 
-u = UI("03_人工確認與抽除", forms=(FORMS_PDF, HARD_PDF))
+# 第3頁 999 的清冊狀態改成「報廢中」（不是已減損）：仍是要審核的不一致頁
+u = UI("03_人工確認與抽除", forms=(FORMS_PDF, HARD_PDF), register_override={"999": {"資料狀態": "報廢中"}})
 app = u.app
 
 
@@ -14,12 +15,12 @@ def iid(file, page):
 
 
 def click_fix(idx):
+    """點清單那一頁結果前面的 ☐（已修改）。"""
     tv = app.tree
     tv.see(str(idx))
     app.update()
-    x, y, w, h = tv.bbox(str(idx), "#1")
-    tv.event_generate("<Button-1>", x=x + w // 2, y=y + h // 2)
-    app.update()
+    x, y, w, h = tv.bbox(str(idx), "resx")
+    u.click(tv, x + 12, y + h // 2)
 
 
 def r1(u):
@@ -28,35 +29,28 @@ def r1(u):
     eq(len(hdr), 2, "每個檔案前面有一列檔名分隔")
     eq(len(u.rows()), 6, "6 頁")
     check(all(r[1].startswith("第") for r in u.rows()), "清單只顯示「第 N 頁」")
-    app.tree.selection_set(hdr[0])
-    app.update()
+    u.click_row(app.tree, hdr[0], "#0")
     check(all(i.isdigit() for i in app.tree.selection()), "點檔名分隔列不會被選取")
 
     p2 = iid("假需求單.pdf", 2)
     section("欄位標記為無異常")
     u.select(p2)
     eq(u.rows()[p2][3], "不一致", "第2頁原本不一致")
-    for i in app.tree_f.get_children():
-        if app.tree_f.item(i, "values")[0] == "單價":
-            app.tree_f.selection_set(i)
-    app.update()
-    app.mark_fields(True)
-    app.update()
+    u.select_field("單價")
+    u.click(app.btn_mark_field)
     eq(u.field("單價")[4], "已確認無誤", "單價欄變成已確認無誤")
     eq(u.rows()[p2][3], "不一致", "型式還不一致，整頁仍是不一致")
     eq(app.btn_report.cget("text"), "更新並開啟報表", "報表按鈕提示要更新")
 
     section("整頁標記為無異常")
-    app.mark_page(True)
-    app.update()
+    u.click(app.btn_mark_page)
     eq(u.rows()[p2][3], "已確認無誤", "整頁變成已確認無誤")
-    app.unmark()
-    app.update()
+    check(not app.btn_unmark.winfo_ismapped() and not app.btn_exclude.winfo_ismapped(), "取消標記、抽除只在右鍵選單")
+    u.right_click_row(p2, "取消標記")
     check(u.rows()[p2][3] != "已確認無誤", "取消標記")
-    app.mark_page(True)
-    app.update()
+    u.click(app.btn_mark_page)
 
-    section("已修改（點清單第一格）")
+    section("已修改（點清單結果前面的 ☐）")
     p3 = iid("假需求單.pdf", 3)
     click_fix(p3)
     eq(u.rows()[p3][3], "已修改", "點 ☐ 變成已修改")
@@ -71,20 +65,17 @@ def r1(u):
     section("抽除與恢復")
     h1 = iid("假需求單_歪斜.pdf", 1)
     u.select(h1)
-    app.toggle_exclude()
-    app.update()
+    u.right_click_row(h1, "抽除此頁")
     eq(u.rows()[h1][3], "已抽除", "抽除")
-    eq(app.btn_exclude.cget("text"), "↺ 恢復此頁", "按鈕變成恢復")
+    check(app._action_state()["excl"][1], "右鍵選單會變成「恢復此頁」")
     out = app.write_report()
     wb = load_workbook(out)
     check("已抽除" in wb.sheetnames, "報表有已抽除工作表", wb.sheetnames)
     det = [r for r in wb["欄位明細"].iter_rows(values_only=True) if r[0] == "假需求單.pdf" and r[1] == 2 and r[3] == "單價"]
     check(det and "已確認" in str(det[0]), "報表欄位明細記錄人工確認", det)
-    app.toggle_exclude()
-    app.update()
+    u.right_click_row(h1, "恢復此頁")
     check(u.rows()[h1][3] != "已抽除", "恢復")
-    app.toggle_exclude()
-    app.update()
+    u.right_click_row(h1, "抽除此頁")
     u.start(True, r2)
 
 
