@@ -143,6 +143,42 @@ LAYOUT_FILE = "介面設定.json"  # 分隔線位置、資料夾設定有沒有�
 FIELD_ORDER = {DIFF: 0, CHECK: 1, CONFIRMED: 2, FIXED: 2, OK: 3}
 
 
+# ---------- 防抖：亂按、按住不放時同一個動作只算一次
+DEBOUNCE_MS = 250  # 同一個按鈕／快捷鍵在這段時間內再按，不算
+
+
+class _Button(ttk.Button):
+    """按鈕：DEBOUNCE_MS 內連按只算一次（連點兩下不會做兩次）。"""
+
+    def __init__(self, master=None, **kw):
+        self._last_hit = 0.0
+        if "command" in kw:
+            kw["command"] = self._wrap(kw["command"])
+        super().__init__(master, **kw)
+
+    def _wrap(self, fn):
+        if not callable(fn):
+            return fn
+
+        def run(*a):
+            now = time.monotonic()
+            if now - self._last_hit < DEBOUNCE_MS / 1000:
+                return None
+            self._last_hit = now
+            return fn(*a)
+        return run
+
+    def configure(self, cnf=None, **kw):
+        if "command" in kw:
+            kw["command"] = self._wrap(kw["command"])
+        return super().configure(cnf, **kw)
+
+    config = configure
+
+
+ttk.Button = _Button  # 這個程式裡的 ttk.Button 都用有防抖的
+
+
 def _short_name(name, n=28):
     """太長的檔名中間用「…」省略（完整路徑在提示裡）。"""
     return name if len(name) <= n else name[:n - 10] + "…" + name[-9:]
@@ -416,12 +452,15 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<FocusIn>", self._on_focus_in)
         # 快速鍵（只在主視窗；對話框裡不會觸發）
-        self.bind("<F3>", lambda e: self.goto_pending(1))
-        self.bind("<Shift-F3>", lambda e: self.goto_pending(-1))
+        self.bind("<F3>", lambda e: None if self._key_repeat(e) else self.goto_pending(1))
+        self.bind("<Shift-F3>", lambda e: None if self._key_repeat(e) else self.goto_pending(-1))
         self.bind("<Control-f>", lambda e: (self.ent_search.focus_set(), self.ent_search.select_range(0, "end")))
         self.bind("<Control-F>", lambda e: (self.ent_search.focus_set(), self.ent_search.select_range(0, "end")))
         self.bind("<Control-0>", lambda e: self.reset_zoom())
         self.bind("<KeyPress>", self._on_key)  # 自訂快捷鍵（W／S／A／D…）
+        # 防抖：按住不放（系統自動重複）、短時間連按，同一個快捷鍵只算一次
+        self._held, self._key_last = set(), {}
+        self.bind_all("<KeyRelease>", lambda e: self._held.discard(e.keysym), add="+")
         self.bind("<Configure>", self._on_resize, add="+")
 
     # ---------- 版面
@@ -1214,9 +1253,22 @@ class App(tk.Tk):
         self._need_key = None  # 切換模式後下面那塊高度不同：重新量一次
         self.after(60, self._fit_details_soon)
 
+    def _key_repeat(self, e):
+        """這次按鍵要不要忽略：按住不放的自動重複（還沒放開又來一次），或 DEBOUNCE_MS 內又按同一個鍵。"""
+        k = e.keysym
+        now = time.monotonic()
+        held = k in self._held
+        self._held.add(k)
+        if held or now - self._key_last.get(k, 0) < DEBOUNCE_MS / 1000:
+            return True
+        self._key_last[k] = now
+        return False
+
     def _rv_key(self, e, fn):
         if not self._in_review or isinstance(e.widget, (ttk.Entry, tk.Entry)):
             return None
+        if self._key_repeat(e):
+            return "break"
         fn()
         return "break"
 
@@ -1500,6 +1552,8 @@ class App(tk.Tk):
             self._menu_open = False
 
     def _on_focus_in(self, event):
+        if event.widget is self:
+            self._held.clear()  # 在別的視窗放開的鍵收不到放開事件：回來時重算
         # 回到程式時檢查清冊有沒有換（只比對修改時間、大小，很快）
         if event.widget is self and not self._running() and not getattr(self, "_menu_open", False):
             self._refresh_counts_of_inputs()  # 也會檢查清冊（_preload_register）
@@ -3324,7 +3378,8 @@ class App(tk.Tk):
         k = (e.keysym or "").lower()
         for act, key in self.keys.items():
             if key and k == key:
-                self._do_action(act)
+                if not self._key_repeat(e):
+                    self._do_action(act)
                 return "break"
         return None
 
