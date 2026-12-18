@@ -1,6 +1,6 @@
 """整套流程（開畫面）：① 第一輪 → 更正分號、勾已修改 → ② 複製登錄清單、貼回登錄結果 → ④ 第二輪。
 另外：書籤勾不上（待確認）的也標成無法登錄，抽除後不再列入。只用假資料。"""
-from 共用 import UI, check, eq, finish, has, section
+from 共用 import UI, check, eq, finish, has, section, walk
 
 u = UI("02_整套流程")
 app = u.app
@@ -24,6 +24,9 @@ def r1(u):
     u.step(1)
     u.click(app.btn_copy)
     eq(app.clipboard_get(), "#PTOOL財產報廢\n123456789 123-124", "剪貼簿是登錄清單（重複的只列一次、連續分號合併）")
+    d = u.dialogs()[-1]
+    labels_txt = [w.cget("text") for w in walk(d) if isinstance(w, u.ui.ttk.Label)]
+    check("已複製，請至「財產帳務異動登錄」" in labels_txt, "彈窗寫「已複製，請至財產帳務異動登錄」", labels_txt[:2])
     u.close_dialogs()
     u.paste_results("#PTOOL報廢結果\n123456789\t123\t成功\t\n123456789\t124\t失敗\t系統查無此財產")
     eq(u.results(), ["一致", "已修改", "無法登錄"], "登錄失敗的第3頁變成無法登錄")

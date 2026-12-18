@@ -2063,8 +2063,11 @@ class App(tk.Tk):
         frm = ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
         n_lines = text.count("\n")
-        ttk.Label(frm, text=f"已複製 {len(included)} 頁（{n_lines} 行）到剪貼簿" + (f"，類別：{kind}" if kind else ""),
-                  font=(UI_FONT, 11, "bold")).pack(anchor="w")
+        where = f"{'財產' if kind and '財產' in kind else '物品'}帳務異動登錄"
+        self._reg_where = where  # 測試用
+        ttk.Label(frm, text=f"已複製，請至「{where}」", font=(UI_FONT, 15, "bold")).pack(anchor="w")
+        ttk.Label(frm, text=f"{len(included)} 頁（{n_lines} 行）已在剪貼簿" + (f"，類別：{kind}" if kind else ""),
+                  font=(UI_FONT, 10, "bold")).pack(anchor="w", pady=(4, 0))
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "到財產系統的報廢頁面點「報廢批次登錄」書籤，貼上清單後開始批次登錄（同一編號、分號相連的會合併成一行）。\n"
             "登錄不了的品項，按書籤的「複製結果」，再回來按「貼上登錄結果…」。")).pack(anchor="w", pady=(2, 6))
