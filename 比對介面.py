@@ -2179,8 +2179,10 @@ class App(tk.Tk):
         dlg = self._dialog("查當時單號")
         frm = ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
-        ttk.Label(frm, text=f"已複製 {n} 筆（無法登錄、已減損共 {pages} 頁）的編號、分號到剪貼簿",
-                  font=(UI_FONT, 11, "bold")).pack(anchor="w")
+        self._lookup_where = where = "物品管理 › 異動單列表（入帳/取消入帳）"
+        ttk.Label(frm, text=f"已複製，請至「{where}」", font=(UI_FONT, 15, "bold")).pack(anchor="w")
+        ttk.Label(frm, text=f"{n} 筆（無法登錄、已減損共 {pages} 頁）的編號、分號已在剪貼簿",
+                  font=(UI_FONT, 10, "bold")).pack(anchor="w", pady=(4, 0))
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "1. 到財產系統「物品管理」的異動單列表頁，切到「入帳/取消入帳」分頁。\n"
             "2. 點「報廢批次登錄」書籤，按「從剪貼簿貼上」，再按「開始查詢」。\n"
