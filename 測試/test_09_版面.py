@@ -64,8 +64,10 @@ def r2(u):
     tb = app.vp.sash_coord(0)[1] / app.vp.winfo_height()
     check(abs(lr - 0.30) < 0.03, "重開後左右比例沿用", f"{lr:.2f}")
     check(abs(app._open_frac() - 0.60) < 0.03, "重開後記得上下比例", f"{app._open_frac():.2f}")
-    # 欄位表會太矮時往上推（資料夾設定展開時空間少），不然照存的比例
-    check(abs(tb - 0.60) < 0.03 or app.tree_f.winfo_height() >= app._table_need() - 8,
+    # 欄位表會太矮時往上推（資料夾設定展開時空間少），不然照存的比例；
+    # 預覽圖已經縮到最矮（PREVIEW_MIN_H）就不能再推了，這時欄位表看得到 4 列就好（下面的 table_ok 檢查）
+    check(abs(tb - 0.60) < 0.03 or app.tree_f.winfo_height() >= app._table_need() - 8
+          or app.vp.sash_coord(0)[1] <= u.ui.PREVIEW_MIN_H + 3,
           "重開後上下比例沿用（欄位表放不下時往上推）", f"{tb:.2f}，表高 {app.tree_f.winfo_height()}")
     table_ok(u, "重開後", rows=4)
     check(app.folder_grid.winfo_ismapped(), "資料夾設定維持展開")
