@@ -75,7 +75,7 @@ STEPS = [
     ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
     ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的減損單號，查完貼回來。"),
     ("下載減損單", "放進減損單資料夾", "從財產系統下載物品減損單 PDF，放進減損單資料夾。"),
-    ("第二輪比對", "減損單和已登錄的對", "確認減損單上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
+    ("第二輪比對", "減損單和已登錄的對", "確認減損單上的品項和已登錄的一致（編號、分號），看有沒有登錄錯或漏掉。"),
 ]
 
 
@@ -294,12 +294,19 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
 
         matcher = core.Matcher(ledger, register, ov=ov)
 
-        def finish(idx, f):
-            ov.apply_correction(f)
-            row, det = core.skip_row(f, ov), []
-            if row is None:
-                row, det = matcher.check(f)
-            q.put(("page_done", idx, row, det))
+        def finish(idx, f, name, pno):
+            """比對一頁；分號寫一段的拆成每一件，各佔清單一列。回傳這頁佔了幾列。"""
+            kids = core.expand_forms([f], ov)
+            for k, c in enumerate(kids):
+                if k:  # 第 2 件起：清單多一列（共用這頁的掃描圖）
+                    page_start(idx + k, name, pno, f.preview)
+                if c is not f:
+                    ov.apply_correction(c)  # 某一件自己的更正
+                row, det = core.skip_row(c, ov), []
+                if row is None:
+                    row, det = matcher.check(c)
+                q.put(("page_done", idx + k, row, det, k == len(kids) - 1))  # 最後一件才算完成一頁
+            return len(kids)
 
         started = set()  # 已經送過 page_start 的 idx
 
@@ -315,14 +322,12 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
                         q.put(("stopped",))
                         return
                     page_start(idx, p.name, f.page, f.preview)
-                    finish(idx, f)
-                    idx += 1
+                    idx += finish(idx, f, p.name, f.page)
                 continue
             if doc is None:  # 檔案打不開
                 f = core.failed_page(p.name, 1, f"檔案打不開：{err}")
                 page_start(idx, p.name, 1, None)
-                finish(idx, f)
-                idx += 1
+                idx += finish(idx, f, p.name, 1)
                 continue
             results = []
             for pno in range(1, doc.page_count + 1):
@@ -341,8 +346,7 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
                         page_start(idx, p.name, pno, f.preview)
                     core.save_page_cache(key, f)
                 results.append(f)
-                finish(idx, f)
-                idx += 1
+                idx += finish(idx, f, p.name, pno)
             core.save_cached_forms(p, results, key)
 
         unmatched = [it for it in (ledger or []) if not it.matched_by]
@@ -688,7 +692,7 @@ class App(tk.Tk):
         # 排版優先順序：統計數字 → 按鈕 → 進度文字 → 進度條（視窗窄時後面的先被壓縮）
         self.lbl_round = tk.Label(line, text="", font=(UI_FONT, 10, "bold"), fg=TEXT2)
         self.lbl_round.pack(side="left", padx=(0, 8))
-        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：減損單和已登錄的品項比對（名稱、單價、日期和清冊比，次要）")
+        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：減損單和已登錄的品項比對（編號、分號）")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
         for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, EXCLUDED):
@@ -1258,7 +1262,7 @@ class App(tk.Tk):
         self.lbl_rv_key.configure(text=f.key if f.ok and f.key else "（沒讀到編號）", font=("Consolas", 18, "bold"))
         self.lbl_rv_badge.configure(text=sym(res), bg=BG[res], fg=FG[res])
         name = f.values.get("名稱", "") if f.ok else ""
-        where = f"{f.file}　{self._page_label(f.file, f.page)}" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
+        where = f"{f.file}　{self._page_label(f.file, f.page, f.part)}" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
         if item:
             where += f"\n↔ 減損單第 {item.page} 頁"
         self.lbl_rv_where.configure(text=where)
@@ -1305,7 +1309,7 @@ class App(tk.Tk):
             text=("取消無法登錄" if res == NOTREG else "無法登錄") + self._keys_hint(k("notreg")),
             state="normal" if (pending_now or res == NOTREG) and idle else "disabled")
         self.rv_btns["correct"].configure(text="更正編號／分號…" + self._keys_hint(k("correct")),
-                                          state="normal" if idle and f.ok and res != EXCLUDED else "disabled")
+                                          state="normal" if idle and res != EXCLUDED else "disabled")
         self.rv_btns["prev"].configure(text="◀ 上一筆" + self._keys_hint(k("prev")), state="normal")
         self.rv_btns["skip"].configure(text="下一筆 ▶" + self._keys_hint(k("next") or "Tab"),
                                        state="normal" if len(pend) > 1 or not pending_now else "disabled")
@@ -1641,7 +1645,7 @@ class App(tk.Tk):
         if checked:
             note = "【第一輪已人工檢查】" + note
         resx = (f"{box} " if box else "　 ") + sym(res) + ("・已登錄" if reg else "") + ("・已人工檢查" if checked else "")
-        self.tree.item(str(idx), values=(box, f"第{f.page}頁", f.key if f.ok else "", res, note, resx), tags=(res,))
+        self.tree.item(str(idx), values=(box, core.page_text(f), f.key if f.ok else "", res, note, resx), tags=(res,))
 
     def _update_chips(self):
         counts = {k: 0 for k in ALL}
@@ -2405,15 +2409,12 @@ class App(tk.Tk):
             messagebox.showinfo("一次一頁", "更正編號／分號一次只能改一頁，請在清單只選一頁。")
             return
         f = self.results[self.shown][0][0]
-        if not f.ok:
-            messagebox.showinfo("無法更正", "這一頁沒有讀到需求單表格。")
-            return
         orig = {k: (f.orig[k][0] if k in f.orig else f.values.get(k, "")) for k in ("編號", "分號")}
         dlg = self._dialog("更正編號／分號")
         dlg.resizable(False, False)
         frm = ttk.Frame(dlg, padding=16)
         frm.pack()
-        ttk.Label(frm, text=f"{f.file} 第{f.page}頁", font=(UI_FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(frm, text=f"{f.file} {core.page_text(f)}", font=(UI_FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(frm, text=f"原辨識：{orig['編號']}　{orig['分號']}", style="Sub.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
         vars_ = {}
@@ -2423,10 +2424,14 @@ class App(tk.Tk):
             e = ttk.Entry(frm, textvariable=v, width=28, font=("Consolas", 11))
             e.grid(row=r, column=1, sticky="w", padx=(8, 0), pady=3)
             vars_[k] = (v, e)
-        ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
-            "辨識錯了、紙本上的編號已經改正，或程式撈到別件的清冊資料時使用。\n"
-            "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查減損單和清冊，\n"
-            "不會再自動猜別的編號。要恢復自動判斷，按「還原成辨識值」。")).grid(
+        tip = ("辨識錯了、紙本上的編號已經改正，或程式撈到別件的清冊資料時使用。\n"
+               "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查減損單和清冊，\n"
+               "不會再自動猜別的編號。要恢復自動判斷，按「還原成辨識值」。\n"
+               "一張寫好幾件時，分號可以填一段（例如 0000001-0000009），會拆成每一件各一列。")
+        if f.part:
+            tip = (f"這張寫的是一段分號「{f.range_sub}」，這是第 {f.part[0]}／{f.part[1]} 件。\n"
+                   "只改這一件：分號填一個；整段讀錯或寫錯：分號填整段（例如 0000001-0000009）。\n" + tip)
+        ttk.Label(frm, style="Sub.TLabel", justify="left", text=tip).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         def ok(_e=None):
@@ -2435,11 +2440,23 @@ class App(tk.Tk):
             if not all(core.norm_code(x) for x in vals.values()):
                 messagebox.showwarning("編號不完整", "編號和分號都要填。", parent=dlg)
                 return
+            if core.sub_range(vals["分號"]):
+                # 填的是一段分號：存在整頁（拆開的件存在拆開前那一頁），件數會變，整個重新比對（用辨識暫存，很快）
+                self.ov.set_correction(f, vals, sig=f.parent_sig or None)
+                dlg.destroy()
+                self._rerun()
+                return
             self.ov.set_correction(f, vals)
             dlg.destroy()
             self._rematch()
 
         def reset():
+            # 拆開的件：自己沒有更正、但整段改過 → 整段還原（件數會變，整個重新比對）
+            if f.part and not self.ov.correction(f) and self.ov.keys.get(f.parent_sig):
+                self.ov.set_correction(f, None, sig=f.parent_sig)
+                dlg.destroy()
+                self._rerun()
+                return
             self.ov.set_correction(f, None)
             dlg.destroy()
             self._rematch()
@@ -2452,6 +2469,10 @@ class App(tk.Tk):
         dlg.bind("<Return>", ok)
         vars_["分號"][1].focus_set()
         vars_["分號"][1].select_range(0, "end")
+
+    def _rerun(self):
+        """件數會變的更正（改了整段分號）：整個這一輪重新比對。辨識用暫存，不重新辨識。"""
+        self.start(self.first_round)
 
     def _rematch(self):
         """抽除、無法登錄、更正編號後重新比對（不需重新辨識）。"""
@@ -2534,10 +2555,12 @@ class App(tk.Tk):
             groups.setdefault(k, []).append((idx, f, date, note))
         return [(k, k[1], k[2], groups[k]) for k in sorted(groups)]
 
-    def _page_label(self, file, page):
-        """「第 102 / 250 頁」：後面是這次掃描這個檔案的總頁數（還不知道時只寫第幾頁）。"""
+    def _page_label(self, file, page, part=()):
+        """「第 102 / 250 頁」：後面是這次掃描這個檔案的總頁數（還不知道時只寫第幾頁）。
+        一張寫一段分號、拆成好幾件時加「（第 2／9 件）」。"""
         n = (getattr(self, "file_pages", None) or {}).get(file)
-        return f"第 {page} / {n} 頁" if n else f"第 {page} 頁"
+        s = f"第 {page} / {n} 頁" if n else f"第 {page} 頁"
+        return s + (f"（第 {part[0]}／{part[1]} 件）" if part else "")
 
     def _on_nr_resize(self, e):
         if abs(e.width - self._nr_w) > 12:
@@ -2579,7 +2602,7 @@ class App(tk.Tk):
                     j += 1
             for idx, f, d, n in items:
                 res = self.results[idx][0][2]
-                page = self._page_label(f.file, f.page)
+                page = self._page_label(f.file, f.page, f.part)
                 if self.multi_files:
                     page = f"{f.file} {page}"
                 key = f"{core.norm_code(f.values.get('編號'))}　分號 {f.values.get('分號', '')}" if f.ok else "（沒讀到編號）"
@@ -2669,7 +2692,8 @@ class App(tk.Tk):
         pg = self._targets("page", idxs)[0]
         st["unpage"] = "normal" if any(self.ov.has_page(self.results[i][0]) for i in pg) else "disabled"
         one = idxs[0] if len(idxs) == 1 else None
-        st["correct"] = ("normal" if idle and one is not None and self._elig("reg", one) else "disabled")
+        # 沒讀到編號或分號的頁也可以更正（自己輸入編號、分號後就照它比對）
+        st["correct"] = ("normal" if idle and one is not None and self.results[one][0][2] != EXCLUDED else "disabled")
         fields = one is not None and one == self.shown and self.results[one][0][2] not in SKIPPED and any(
             self.ov.has_field(d) for d in self.results[one][1])
         st["unmark"] = "normal" if st["unpage"] == "normal" or fields else "disabled"
@@ -2770,11 +2794,12 @@ class App(tk.Tk):
                 if self._is_listed(str(idx)):
                     self.tree.see(str(idx))
         elif kind == "page_done":
-            _, idx, row, det = ev
+            _, idx, row, det, *more = ev
             self.results[idx] = (row, det)
             self.raw_pages.pop(idx, None)
             self._refresh_row(idx)
-            self.done_pages += 1
+            if not more or more[0]:  # 一頁拆成好幾件時，最後一件才算完成一頁
+                self.done_pages += 1
             self.pbar.configure(value=self.done_pages)
             self._update_chips()
             if self.var_follow.get() or self.shown == idx:
@@ -2863,7 +2888,7 @@ class App(tk.Tk):
         if idx in self.results:
             (f, item, res, note), det = self._eff(idx)
             ledger_txt = f"　↔　減損單第{item.page}頁" if item else ""
-            self.lbl_page.configure(text=f"{f.file} {self._page_label(f.file, f.page)}　{sym(res)}{ledger_txt}", foreground=FG[res])
+            self.lbl_page.configure(text=f"{f.file} {self._page_label(f.file, f.page, f.part)}　{sym(res)}{ledger_txt}", foreground=FG[res])
             self.after_idle(self._fit_head)
             self._set_note(("【已登錄】" if self.ov.is_registered(f) and res != EXCLUDED else "") + (note or ""))
             # 有問題的欄位排前面（不一致 → 需確認 → 已確認／已修改 → 一致），同一類維持原本順序
@@ -3213,7 +3238,7 @@ class App(tk.Tk):
             ("↶ 取消標記", "unmark", marked),
             None,
             ("☐ 取消已修改" if res == FIXED else "☑ 已修改", "fixed", core.can_fix(self._eff(self.shown)[0])),
-            ("✎ 更正編號／分號…", "correct", idle and f.ok and res != EXCLUDED),
+            ("✎ 更正編號／分號…", "correct", idle and res != EXCLUDED),
             ("↺ 取消無法登錄" if res == NOTREG else "✖ 無法登錄", "notreg", idle and res != EXCLUDED),
             ("↺ 恢復此頁" if res == EXCLUDED else "⊘ 抽除此頁", "exclude", idle),
             None,
@@ -3556,7 +3581,7 @@ class App(tk.Tk):
         if bb and 0 < bb[1] < 3 * rh and not tv.yview()[0]:  # 第一列的位置＝標題列的高度（量得到最準）
             head = bb[1]
         else:  # 量不到：用標題字型估（螢幕縮放 150% 時標題列比資料列高）
-            f = tk.font.Font(font=ttk.Style().lookup("Treeview.Heading", "font") or (UI_FONT, 9, "bold"))
+            f = tk.font.Font(root=self, font=ttk.Style().lookup("Treeview.Heading", "font") or (UI_FONT, 9, "bold"))
             head = f.metrics("linespace") + 14
         return head + rh * TABLE_MIN_ROWS + 6
 
@@ -3712,7 +3737,7 @@ class App(tk.Tk):
                                     bg=bg, fg=FG.get(r, TEXT))
         if self.first_round:
             rows = [("需求單（辨識）", fv), ("清冊", rv)]
-        else:  # 第二輪：減損單 ↔ 已登錄（編號、分號）、減損單 ↔ 清冊（其他欄位，次要）
+        else:  # 第二輪：減損單 ↔ 已登錄（編號、分號）；名稱只是參考
             rows = ([("已登錄", fv)] if fv else []) + [("減損單", lv), ("清冊", rv)]
         lab_f = tk.font.Font(font=self._cmp_cells[0][0].cget("font"))
         lw = max(lab_f.measure(t) for t, _ in rows) + 12 + 4  # 左欄寬度取最寬的標題

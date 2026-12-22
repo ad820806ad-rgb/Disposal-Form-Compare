@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy
 import datetime as dt
 import difflib
 import hashlib
@@ -493,6 +494,11 @@ class FormResult:
     ocr_key: str = ""                            # 辨識當下的編號-分號；人工更正後仍用它識別這一頁
     orig: dict = field(default_factory=dict)     # 人工更正過的欄位 -> (原辨識值, 原落選值)
     locked: bool = False                         # 編號、分號經人工確認（更正視窗按了確定）：比對時不猜別的編號
+    manual: bool = False                         # 沒讀到編號或分號的頁，使用者在更正視窗自己輸入了（比對時當成有讀到）
+    part: tuple = ()                             # 一張寫一段分號（0000001-0000009）拆成好幾件時：(第幾件, 共幾件)
+    range_sub: str = ""                          # 拆開前紙本上寫的那一段分號
+    parent_sig: str = ""                         # 拆開前那一頁的識別碼（改整段分號時，更正紀錄存在這裡）
+    parent_locked: bool = False                  # 整段分號經人工確認過：每一件都不猜別的編號
     error: str = ""                              # 辨識這頁時發生錯誤（這頁標成需確認，其他頁照常辨識；不存進暫存，下次重試）
 
     @property
@@ -807,7 +813,7 @@ def _part_dir(key: str) -> Path:
 def _page_meta(f: FormResult) -> dict:
     values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值（人工更正另存在人工確認紀錄）
     alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
-    return dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
+    return dict(page=f.page, ok=f.ok and not f.manual, values=values, alts=alts, boxes=f.boxes,
                 scale=f.scale, note=f.note, ocr_key=f.ocr_key)
 
 
@@ -1160,8 +1166,8 @@ class Matcher:
         return self._check_ledger(f, details)
 
     def _check_ledger(self, f: FormResult, details: list):
-        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」都在減損單上（編號、分號優先），
-        再把減損單的名稱、廠牌、型式、單價、購置日期和清冊對一下（次要，不一樣標「需確認」）。
+        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」和減損單上的品項一致（編號、分號），
+        避免登錄系統時打錯或漏掉。減損單和清冊都是同一個財產系統匯出的，內容不用再互相比對。
         減損單上有、但沒有任何已登錄頁對到的，會列在「減損單未對應」。"""
         by_key, seen = self.by_key, self.seen
         reg = self._reg_lookup(f.values.get("編號"), f.values.get("分號"))
@@ -1173,7 +1179,7 @@ class Matcher:
         note = []
         if f.mkey in seen:
             note.append(f"與 {seen[f.mkey]} 的編號重複")
-        seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+        seen.setdefault(f.mkey, f"{f.file} {page_text(f)}")
         if not cand:
             msg = (f"減損單上沒有 {f.key}：已登錄，卻不在減損單裡（漏掉了？）" if registered else
                    f"減損單上沒有 {f.key}，第 2 步也沒有登錄成功的紀錄：請確認有沒有登錄")
@@ -1198,23 +1204,9 @@ class Matcher:
                 why += "；已人工確認"
             details.append((f, item, fname, f.values.get(fname, ""), ledger_value(fname, item), OK,
                             why, register_value(fname, reg)))
-        if self.register is not None and reg is None:
-            note.append("清冊中找不到此品項，名稱、單價、日期未比對")
-        minor = []
-        for fname in ("名稱", "廠牌", "型式", "單價", "購置日期"):  # 次要：減損單和清冊的內容
-            lv, rv = ledger_value(fname, item), register_value(fname, reg)
-            if lv is None or rv is None:
-                continue
-            if fname == "單價" and parse_number(rv) is not None:
-                rv = fmt_num(parse_number(rv))
-            r = OK if not norm_text(lv) and not norm_text(rv) else same(fname, lv, rv)
-            res, why = (OK, "") if r == OK else (CHECK, "次要：減損單和清冊不同，請核對")
-            if res != OK:
-                minor.append(fname)
-            details.append((f, item, fname, "", lv, res, why, rv))
-        if minor:
-            note.append(f"次要：減損單和清冊的{'、'.join(minor)}不同")
-            worst = CHECK
+        name = ledger_value("名稱", item)
+        if name:  # 減損單上的名稱：方便認出是哪一件（只是參考，不比對）
+            details.append((f, item, "名稱", "", name, OK, "減損單上的名稱（參考，不比對）", None))
         f.base = worst
         return (f, item, worst, "；".join(note))
 
@@ -1244,7 +1236,7 @@ class Matcher:
             return (f, None, DIFF, msg)
         if f.mkey in self.seen:
             note.append(f"與 {self.seen[f.mkey]} 的需求單編號重複")
-        self.seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+        self.seen.setdefault(f.mkey, f"{f.file} {page_text(f)}")
         worst = CHECK if note else OK
         if is_reduced_status(reg.status):
             f.base = REDUCED
@@ -1275,7 +1267,8 @@ class Matcher:
             if fname not in f.values:
                 res, why = CHECK, "需求單上找不到此欄位"
             if fname in f.orig:
-                why = "；".join(x for x in (why, f"已人工更正，原辨識「{f.orig[fname][0]}」") if x)
+                was = f.orig[fname][0]
+                why = "；".join(x for x in (why, f"已人工更正，原辨識「{was}」" if was else "已人工輸入（需求單上沒讀到）") if x)
             elif f.locked and fname in ("編號", "分號"):
                 why = "；".join(x for x in (why, "已人工確認") if x)
             details.append((f, item, fname, fv, lv, res, why, rv))
@@ -1306,6 +1299,64 @@ def is_reduced_status(status) -> bool:
 
 def reduced_row(f, reg=None):
     return (f, None, REDUCED, "清冊上資料狀態為「已減損」：已經報廢過，不用登錄系統；第 3 步查當時的減損單號")
+
+
+RANGE_MAX = 300  # 一張需求單最多拆幾件（超過多半是辨識錯，不拆）
+
+
+def sub_range(s) -> list[str] | None:
+    """分號寫一段（0000001-0000009、0000001~0000009、1至9、0000001-9）→ 每一件的分號，補零照起號的位數。
+    不是一段、或看起來是辨識錯（迄號比起號小、迄號位數比起號多、超過 RANGE_MAX 件）就回傳 None。"""
+    t = re.sub(r"[至到]", "-", str(s or ""))
+    m = re.fullmatch(r"(\d+)-(\d+)", norm_code(t))
+    if not m:
+        return None
+    a, b = m.group(1), m.group(2)
+    if len(b) > len(a):
+        return None  # 例如 000-0123：多半是分號中間多讀到一個「-」
+    if len(b) < len(a):
+        b = a[:len(a) - len(b)] + b  # 0000001-9 → 0000001-0000009
+    lo, hi = int(a), int(b)
+    if hi <= lo or hi - lo + 1 > RANGE_MAX:
+        return None
+    w = len(a) if a.startswith("0") or len(a) == len(b) else 0
+    return [str(k).zfill(w) for k in range(lo, hi + 1)]
+
+
+def split_form(f: FormResult) -> list[FormResult]:
+    """一張需求單寫一段分號 → 拆成每一件一個 FormResult（共用掃描圖；名稱、單價、日期每一件都一樣）。
+    不是一段就回傳 [f]。拆開後每一件各自比對、各自標記（識別碼用編號＋那一件的分號）。"""
+    if not f.ok:
+        return [f]
+    subs = sub_range(f.values.get("分號"))
+    if not subs:
+        return [f]
+    out = []
+    for k, s in enumerate(subs, 1):
+        c = copy.copy(f)
+        c.values = {**f.values, "分號": s}
+        c.alts = {fn: a for fn, a in f.alts.items() if fn != "分號"}
+        c.orig, c.manual, c.locked = {}, False, f.locked
+        c.part, c.range_sub = (k, len(subs)), f.values.get("分號", "")
+        c.parent_sig, c.parent_locked = Overrides.excl_sig(f), f.locked
+        c.ocr_key = f"{norm_code(c.values.get('編號'))}-{norm_code(s)}"
+        out.append(c)
+    return out
+
+
+def expand_forms(forms, ov: "Overrides | None" = None) -> list[FormResult]:
+    """辨識好的頁 → 比對用的每一件（先套整頁的人工更正，例如改了整段分號，再拆）。"""
+    out = []
+    for f in forms:
+        if ov is not None:
+            ov.apply_correction(f)
+        out += split_form(f)
+    return out
+
+
+def page_text(f) -> str:
+    """「第3頁」；一張拆成好幾件時「第3頁（2/9）」。"""
+    return f"第{f.page}頁" + (f"（{f.part[0]}/{f.part[1]}）" if f.part else "")
 
 
 def skip_row(f, ov: "Overrides | None"):
@@ -1427,8 +1478,9 @@ class Overrides:
     def correction(self, f) -> dict:
         return self.keys.get(self.excl_sig(f), {})
 
-    def set_correction(self, f, values: dict | None):
-        sig = self.excl_sig(f)
+    def set_correction(self, f, values: dict | None, sig: str | None = None):
+        """sig：直接指定識別碼（例如一段分號拆開的頁，改整段時存在拆開前那一頁）。"""
+        sig = sig or self.excl_sig(f)
         values = {k: v.strip() for k, v in (values or {}).items() if v and v.strip()}
         if values:
             self.keys[sig] = values
@@ -1444,10 +1496,21 @@ class Overrides:
                 f.alts[fname] = alts
         f.orig = {}
         f.locked = False
+        if f.manual:  # 先回到「沒讀到編號」的狀態
+            f.ok = f.manual = False
         if not f.ok:
+            # 沒讀到編號或分號的頁：使用者自己輸入了編號和分號，就照它比對（其他沒讀到的欄位會是需確認）
+            corr = self.correction(f)
+            if norm_code(corr.get("編號")) and norm_code(corr.get("分號")):
+                f.ok = f.manual = f.locked = True
+                for fname, v in corr.items():
+                    if norm_code(v) != norm_code(f.values.get(fname)):  # 讀得到、沒改的不算更正
+                        f.orig[fname] = (f.values.get(fname, ""), f.alts.pop(fname, []))
+                        f.values[fname] = v
             return
         corr = self.correction(f)
-        f.locked = bool(corr)  # 有紀錄＝使用者在更正視窗按過確定（值和辨識的一樣也算：確認這就是正確的編號）
+        # 有紀錄＝使用者在更正視窗按過確定（值和辨識的一樣也算：確認這就是正確的編號）；拆開的每一件看整段有沒有確認過
+        f.locked = bool(corr) or f.parent_locked
         for fname, v in corr.items():
             if norm_code(v) != norm_code(f.values.get(fname)):
                 f.orig[fname] = (f.values.get(fname, ""), f.alts.pop(fname, []))
@@ -1467,7 +1530,8 @@ class Overrides:
     # 用辨識當下的編號，人工更正編號後也不會失效）
     @staticmethod
     def excl_sig(f):
-        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok else ''}"
+        # 沒讀到編號、使用者自己輸入的頁（manual）仍用「沒讀到」識別，輸入前後的紀錄才對得上
+        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok and not f.manual else ''}"
 
     def is_excluded(self, f):
         return self.excl_sig(f) in self.excluded
@@ -1629,7 +1693,7 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
         if k in seen:
             skipped.append((row, f"和 {seen[k]} 重複，只列一次"))
             continue
-        seen[k] = f"{f.file} 第{f.page}頁"
+        seen[k] = f"{f.file} {page_text(f)}"
         by_id.setdefault(k[0], []).append(k[1])
         included.append(row)
         if reg is not None:
@@ -1854,7 +1918,7 @@ def _notreg_sheets(wb, notreg, ov):
             g["notes"].append(note)
         if f.ok:
             g["subs"].setdefault(norm_code(f.values.get("編號")), []).append(_sub(f.values.get("分號")))
-        g["pages"].append(f"{f.file} 第{f.page}頁")
+        g["pages"].append(f"{f.file} {page_text(f)}")
     ws2 = _sheet(wb, "無法登錄（依單號）", ["當時減損單號", "當時案名", "當時入帳日期", "頁數", "編號 分號", "需求單", "說明"],
                  [22, 30, 14, 6, 40, 40, 30])
     for k in sorted(groups):
@@ -1926,7 +1990,7 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     summary += [
         ("清冊品項數", len(register) if register is not None else "（未提供清冊，入帳日期未比對）", None),
         ("", "", None),
-        ("說明", "「不一致」：已登錄的品項不在減損單上（編號、分號對不到）。減損單和清冊的名稱、單價、日期不同時是「需確認」（次要）。"
+        ("說明", "「不一致」：已登錄的品項不在減損單上（編號、分號對不到）。減損單上有、但沒有已登錄的頁對到的，列在「減損單未對應」。"
          if not first_round else "「不一致」：需求單和清冊的數字、日期、編號或文字不同，或清冊上已不是現存。", None),
         ("", "「需確認」：辨識不確定或差異很小，請看「欄位明細」中的掃描圖判斷。", None),
         ("", "「已確認無誤」：程式判定有問題，但已由人工檢查標記為無異常（說明欄保留原判定）。", None),
@@ -2062,6 +2126,7 @@ def main():
 
     # 套用之前在介面上做的抽除與人工確認
     ov = Overrides(HERE / OVERRIDE_FILE)
+    forms = expand_forms(forms, ov)  # 一張寫一段分號的拆成每一件
     rows, details = match(forms, ledger, ov, register)
     rows, details = apply_overrides(rows, details, ov)
     self_probs = ledger_self_check(ledger or [])

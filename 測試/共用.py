@@ -219,20 +219,36 @@ class UI:
         self.close()
 
     def close(self):
+        """結束這個視窗：先停住事件迴圈，真正關掉視窗在 run() 裡迴圈停了之後做。
+        （在程式自己的事件裡直接關視窗，Windows 上有時關不乾淨，留下的事件會跑到下一個視窗裡出錯）"""
         save_shared_cache(self.w)
-        try:
-            for job in self.app.tk.call("after", "info"):  # 程式還排著的計時器一起取消，關掉後才不會報錯
-                self.app.after_cancel(job)
-        except Exception as e:
-            print("  （取消計時器失敗）", e)
-        try:
-            self.app.destroy()
-        except Exception as e:
-            print("  （關閉視窗失敗）", e)
+        self._cancel_jobs()
         try:
             self.app.quit()
         except Exception:
             pass
+
+    def _cancel_jobs(self):
+        try:
+            # 程式還排著的計時器一起取消，關掉後才不會報錯。用 Tcl 的 after cancel：after_cancel 會順便刪掉
+            # 計時器的 Python 回呼，但有些計時器是子元件排的，子元件關掉時又刪一次 → 關視窗失敗
+            for job in self.app.tk.splitlist(self.app.tk.call("after", "info")):
+                self.app.tk.call("after", "cancel", job)
+        except Exception as e:
+            print("  （取消計時器失敗）", e)
+
+    def _destroy(self):
+        """事件迴圈停了之後才關視窗（不在任何事件裡面）。"""
+        self._cancel_jobs()
+        try:
+            self.app.update()  # 把排著的畫面更新做完，關的時候才不會有做到一半的事件
+        except Exception:
+            pass
+        self._cancel_jobs()
+        try:
+            self.app.destroy()
+        except Exception as e:
+            print("  （關閉視窗失敗）", e)
 
     def run(self, first):
         """first(self) 是第一個步驟；每個步驟做完要呼叫下一步，最後呼叫 self.close()。"""
@@ -242,6 +258,7 @@ class UI:
         self.app.after(300, lambda: first(self))
         self.app.after(self.timeout * 1000, boom)
         self.app.mainloop()
+        self._destroy()
 
     def start(self, first_round, then):
         self.app.start(first_round)

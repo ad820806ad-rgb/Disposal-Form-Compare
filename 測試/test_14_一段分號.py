@@ -1,0 +1,70 @@
+"""一張需求單寫一段分號（開畫面）：0000123-0000125 拆成 3 件、每件一列，各自和清冊比對、各自標記；
+登錄清單合併成一段；改整段分號（件數變了）會整個重新比對；還原；第二輪每件各自對減損單。
+假資料：假需求單_一段分號.pdf 是假需求單第 1 頁把分號改成「0000123-0000125」（假清冊有 123、124，沒有 125）。"""
+from 共用 import D, UI, check, core, eq, finish, has, section
+
+section("分號一段的寫法")
+eq(core.sub_range("0000001-0000009"), [f"000000{k}" for k in range(1, 10)], "0000001-0000009 → 9 件")
+eq(core.sub_range("0000001~0000003"), ["0000001", "0000002", "0000003"], "~ 也可以")
+eq(core.sub_range("0000001至3"), ["0000001", "0000002", "0000003"], "至、迄號只寫後面幾位也可以")
+eq(core.sub_range("0000123"), None, "一個分號不拆")
+eq(core.sub_range("000-0123"), None, "多讀到一個「-」不拆（迄號位數比起號多）")
+eq(core.sub_range("0000009-0000001"), None, "迄號比起號小不拆")
+
+u = UI("14_一段分號", forms=(D / "假需求單_一段分號.pdf",))
+app = u.app
+
+
+def r1(u):
+    section("拆成每一件一列")
+    eq([r[1] for r in u.rows()], ["第1頁（1/3）", "第1頁（2/3）", "第1頁（3/3）"], "清單：第1頁的第 1～3 件")
+    eq([r[2] for r in u.rows()], ["123456789-0000123", "123456789-0000124", "123456789-0000125"], "每件的編號-分號")
+    eq(u.results()[:2], ["一致", "一致"], "123、124 和清冊一致")
+    check(u.results()[2] != "一致", "125 清冊沒有 → 有問題", u.results()[2])
+    has(u.rows()[2][4], "清冊中找不到", "說明寫清冊找不到")
+    has(app.lbl_prog.cget("text"), "完成 1 頁", "進度算 1 頁（不是 3 頁）")
+    u.select(1)
+    has(app.lbl_page.cget("text"), "第 2／3 件", "右邊標題寫第幾件")
+    text = core.registration_list([r for r, _ in app._all_eff()], app.final[3], app.ov)[0]
+    eq(text, "#PTOOL財產報廢\n123456789 123-124", "登錄清單：沒問題的合併成一段")
+
+    section("每一件各自標記")
+    u.select(2)
+    u.click(app.btn_notreg)
+    eq(u.results(), ["一致", "一致", "無法登錄"], "只有第 3 件變成無法登錄")
+    u.paste_results("#PTOOL報廢結果\n123456789\t123\t成功\t\n123456789\t124\t失敗\t搜尋結果是空的")
+    eq(u.results(), ["一致", "無法登錄", "無法登錄"], "登錄結果也是每一件各自對")
+    check(app.ov.is_registered(app.results[0][0][0]) and not app.ov.is_registered(app.results[1][0][0]),
+          "第 1 件已登錄、第 2 件沒有")
+
+    section("改整段分號（件數變了）")
+    u.correct(0, sub="0000123-0000124")
+    u.wait_done(r2)
+
+
+def r2(u):
+    eq([r[2] for r in u.rows()], ["123456789-0000123", "123456789-0000124"], "改成 123-124 → 2 件")
+    eq(u.results()[0], "一致", "第 1 件的已登錄還在")
+    check(app.ov.is_registered(app.results[0][0][0]), "第 1 件的已登錄紀錄沿用")
+    u.select(0)
+    has(u.field("編號")[5], "已人工確認", "整段改過＝人工確認")
+    u.correct(1, button="還原成辨識值")
+    u.wait_done(r3)
+
+
+def r3(u):
+    eq(len(u.rows()), 3, "還原整段 → 回到 3 件")
+    eq(app.ov.keys, {}, "更正紀錄清掉")
+    u.start(False, r4)
+
+
+def r4(u):
+    section("第二輪：每一件各自和減損單對")
+    # 假減損單只有 123：第 1 件已登錄、在減損單上；第 2、3 件是無法登錄，不去減損單找
+    eq(u.results(), ["一致", "無法登錄", "無法登錄"], "第二輪結果")
+    has(app.lbl_prog.cget("text"), "完成 1 頁", "第二輪進度也算 1 頁")
+    u.close()
+
+
+u.run(lambda u: u.start(True, r1))
+finish()
