@@ -1304,23 +1304,49 @@ def reduced_row(f, reg=None):
 RANGE_MAX = 300  # 一張需求單最多拆幾件（超過多半是辨識錯，不拆）
 
 
+_SUB_SEP = r"[、,;.丶及和]"  # 好幾段分號之間的分隔（全形，，；．先經 NFKC 轉成半形）
+
+
 def sub_range(s) -> list[str] | None:
-    """分號寫一段（0000001-0000009、0000001~0000009、1至9、0000001-9）→ 每一件的分號，補零照起號的位數。
-    不是一段、或看起來是辨識錯（迄號比起號小、迄號位數比起號多、超過 RANGE_MAX 件）就回傳 None。"""
-    t = re.sub(r"[至到]", "-", str(s or ""))
-    m = re.fullmatch(r"(\d+)-(\d+)", norm_code(t))
-    if not m:
+    """分號寫一段或好幾段 → 每一件的分號，補零照第一個號碼的位數。可以寫：
+    0000001-0000009、0000001~0000009、1至9、迄號只寫後幾位（0000001-9），
+    或連號、跳號混在一起（0000001-0000003、0000005、0000007-9）；後面的號碼只寫後幾位時用第一個號碼補齊。
+    只有一個分號、或看起來是辨識錯（迄號比起號小、000-0123、有分號 0、超過 RANGE_MAX 件）就回傳 None。"""
+    t = unicodedata.normalize("NFKC", re.sub(r"[至到]", "-", str(s or "")))
+    t = re.sub(r"(?<=\d)\s*[一ㄧ]\s*(?=\d)", "-", t)  # 「-」常被讀成「一」，前後還有空白（0000123 一 0000124）
+    parts = [x for x in re.split(_SUB_SEP, t) if x.strip()]
+    segs = []
+    for x in parts:
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", norm_code(x))
+        if not m:
+            return None
+        segs.append((m.group(1), m.group(2)))
+    if not segs or (len(segs) == 1 and segs[0][1] is None):
+        return None  # 只有一個分號
+    base = segs[0][0]
+
+    def full(x, ref):  # 只寫後幾位：前面用 ref 補齊（0000001-9 → 0000009）
+        return ref[:len(ref) - len(x)] + x if len(x) < len(ref) else x
+
+    nums = []
+    for a, b in segs:
+        a = full(a, base)
+        if b is None:
+            nums.append(int(a))
+            continue
+        if len(b) > len(a) and a.startswith("0"):
+            return None  # 例如 000-0123：多半是分號中間多讀到一個「-」
+        lo, hi = int(a), int(full(b, a))
+        if hi <= lo:
+            return None
+        nums += range(lo, hi + 1)
+        if len(nums) > RANGE_MAX:
+            return None
+    nums = list(dict.fromkeys(nums))  # 重複的只算一次
+    if len(nums) < 2 or len(nums) > RANGE_MAX or 0 in nums:
         return None
-    a, b = m.group(1), m.group(2)
-    if len(b) > len(a):
-        return None  # 例如 000-0123：多半是分號中間多讀到一個「-」
-    if len(b) < len(a):
-        b = a[:len(a) - len(b)] + b  # 0000001-9 → 0000001-0000009
-    lo, hi = int(a), int(b)
-    if hi <= lo or hi - lo + 1 > RANGE_MAX:
-        return None
-    w = len(a) if a.startswith("0") or len(a) == len(b) else 0
-    return [str(k).zfill(w) for k in range(lo, hi + 1)]
+    w = len(base) if base.startswith("0") else 0
+    return [str(n).zfill(w) for n in nums]
 
 
 def split_form(f: FormResult) -> list[FormResult]:
