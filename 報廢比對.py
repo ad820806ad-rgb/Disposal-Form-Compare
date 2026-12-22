@@ -499,6 +499,7 @@ class FormResult:
     range_sub: str = ""                          # 拆開前紙本上寫的那一段分號
     parent_sig: str = ""                         # 拆開前那一頁的識別碼（改整段分號時，更正紀錄存在這裡）
     parent_locked: bool = False                  # 整段分號經人工確認過：每一件都不猜別的編號
+    attach_to: int = 0                           # 附頁：屬於同一個檔案的第幾頁需求單（0＝前面沒有）
     error: str = ""                              # 辨識這頁時發生錯誤（這頁標成需確認，其他頁照常辨識；不存進暫存，下次重試）
 
     @property
@@ -941,8 +942,9 @@ FIXED = "已修改"          # 需求單確實有錯，使用者已在紙本上�
 EXCLUDED = "已抽除"       # 誤放進來、已抽出的需求單：不列入比對與統計
 NOTREG = "無法登錄"       # 系統登錄不了（多半之前已報廢過）：不列入比對，減損單上也不會有
 REDUCED = "已減損"        # 清冊上資料狀態是「已減損」：已經報廢過，不用登錄系統（第 3 步查當時單號）
-SKIPPED = (EXCLUDED, NOTREG, REDUCED)
-RANK = {EXCLUDED: -1, NOTREG: -1, REDUCED: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
+ATTACH = "附頁"           # 需求單後面的照片、附件、印到第二頁的那張：歸到前一張需求單，不列入比對
+SKIPPED = (EXCLUDED, NOTREG, REDUCED, ATTACH)
+RANK = {EXCLUDED: -1, NOTREG: -1, REDUCED: -1, ATTACH: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
 STATUSES = (OK, CONFIRMED, FIXED, CHECK, DIFF)
 
 
@@ -1293,6 +1295,28 @@ def excluded_row(f):
     return (f, None, EXCLUDED, "已抽除，不列入比對")
 
 
+def looks_attach(f) -> bool:
+    """看起來是附頁：編號、分號都沒讀到，其他欄位也幾乎沒有（照片、附件，或印到第二頁的那張）。
+    有讀到編號或分號的（多半是掃描不清楚的需求單）不算，留給使用者更正。"""
+    return not f.ok and "編號" not in f.values and "分號" not in f.values and len(f.values) <= 3
+
+
+def attach_row(f, auto: bool):
+    whose = f"第{f.attach_to}頁的附頁" if f.attach_to else "附頁（同一個檔案前面沒有需求單，請確認）"
+    return (f, None, ATTACH, whose + "，不列入比對" + ("（自動判斷：這頁沒有需求單表格）" if auto else ""))
+
+
+def assign_attachments(forms, ov: "Overrides | None"):
+    """依頁序把附頁歸到同一個檔案前一張需求單（拆開的每一件算同一張）。"""
+    last = {}
+    for f in forms:
+        if ov is not None and ov.is_attach(f):
+            f.attach_to = last.get(f.file, 0)
+        else:
+            f.attach_to = 0
+            last[f.file] = f.page
+
+
 def notreg_row(f, reason=""):
     return (f, None, NOTREG, f"系統無法登錄{'（' + reason + '）' if reason else ''}，不列入比對")
 
@@ -1426,6 +1450,8 @@ def skip_row(f, ov: "Overrides | None"):
         return None
     if ov.is_excluded(f):
         return excluded_row(f)
+    if ov.is_attach(f):
+        return attach_row(f, ov.attach_flag(f) is None)
     if ov.is_notreg(f):
         return notreg_row(f, ov.notreg_reason(f))
     return None
@@ -1437,6 +1463,10 @@ def match(forms: list[FormResult], ledger: list[LedgerItem] | None, ov: "Overrid
     抽除、無法登錄的頁面不參與比對（也不會佔用減損單品項）；人工更正的編號、分號會先套用。"""
     for it in ledger or []:
         it.matched_by = []
+    if ov is not None:
+        for f in forms:
+            ov.apply_correction(f)  # 先套更正（輸入了編號的頁就不是附頁），再決定附頁屬於哪一張
+    assign_attachments(forms, ov)
     m = Matcher(ledger, register, ov=ov)
     rows, details = [], []
     for f in forms:
@@ -1467,6 +1497,7 @@ class Overrides:
         self.pages, self.fields, self.excluded, self.fixed = {}, {}, {}, {}
         self.notreg, self.keys, self.registered = {}, {}, {}
         self.docs = {}  # 已減損頁查到的當時單號（無法登錄的存在 notreg 裡）
+        self.attach = {}  # 人工設為附頁（on=True）或不是附頁（on=False）；沒紀錄的照自動判斷
         if path and path.exists():
             try:
                 d = json.loads(path.read_text("utf-8"))
@@ -1475,6 +1506,7 @@ class Overrides:
                 self.notreg, self.keys = d.get("notreg", {}), d.get("keys", {})
                 self.registered = d.get("registered", {})
                 self.docs = d.get("docs", {})
+                self.attach = d.get("attach", {})
             except (ValueError, OSError):
                 pass
 
@@ -1587,6 +1619,23 @@ class Overrides:
     def set_fixed(self, f, on: bool):
         self._set(self.fixed, self.excl_sig(f), on)
 
+    # 附頁：自動判斷（looks_attach），使用者可以改（設為附頁／不是附頁）
+    def attach_flag(self, f):
+        v = self.attach.get(self.excl_sig(f))
+        return v.get("on") if isinstance(v, dict) else None
+
+    def is_attach(self, f):
+        flag = self.attach_flag(f)
+        return looks_attach(f) if flag is None else bool(flag)
+
+    def set_attach(self, f, on: bool):
+        sig = self.excl_sig(f)
+        if on == looks_attach(f):
+            self.attach.pop(sig, None)  # 和自動判斷一樣就不用記
+        else:
+            self.attach[sig] = {"on": on, "time": dt.datetime.now().strftime("%Y-%m-%d %H:%M")}
+        self.save()
+
     # 抽除：以檔名＋頁碼＋辨識到的編號識別（不含比對結果，抽除後重新比對也不會失效；
     # 用辨識當下的編號，人工更正編號後也不會失效）
     @staticmethod
@@ -1652,7 +1701,8 @@ class Overrides:
         if self.path and not getattr(self, "_hold", 0):
             self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
                                              "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys,
-                                             "registered": self.registered, "docs": self.docs},
+                                             "registered": self.registered, "docs": self.docs,
+                                             "attach": self.attach},
                                             ensure_ascii=False, indent=1), "utf-8")
 
 
@@ -1932,6 +1982,7 @@ FILL = {
     CONFIRMED: PatternFill("solid", fgColor="E2F0D9"),  # 與「一致」同為綠色
     FIXED: PatternFill("solid", fgColor="E2F0D9"),
     EXCLUDED: PatternFill("solid", fgColor="E7E6E6"),
+    ATTACH: PatternFill("solid", fgColor="EDEBE6"),
     NOTREG: PatternFill("solid", fgColor="E4DFEC"),
     REDUCED: PatternFill("solid", fgColor="DDEFF0"),
 }
@@ -2024,12 +2075,14 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     ws0 = wb.active
     ws0.title = "總覽"
     excluded = [r for r in rows if r[2] == EXCLUDED]
+    attached = [r for r in rows if r[2] == ATTACH]
     notreg = [r for r in rows if r[2] in (NOTREG, REDUCED)]  # 「無法登錄」工作表也列已減損的（一起查當時單號）
     n_red = sum(1 for r in rows if r[2] == REDUCED)
     rows = [r for r in rows if r[2] not in SKIPPED]
     cnt = {k: sum(1 for r in rows if r[2] == k) for k in STATUSES}
     unmatched = [it for it in ledger if not it.matched_by]
-    extra = "、".join(s for s in (f"{len(excluded)} 頁已抽除" if excluded else "",
+    extra = "、".join(s for s in (f"{len(attached)} 頁附頁" if attached else "",
+                                  f"{len(excluded)} 頁已抽除" if excluded else "",
                                   f"{len(notreg) - n_red} 頁系統無法登錄" if len(notreg) - n_red else "",
                                   f"{n_red} 頁清冊上已減損" if n_red else "") if s)
     summary = [  # (標題, 值, 底色)
@@ -2115,6 +2168,12 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
         if notreg:
             _notreg_sheets(wb, notreg, ov)
 
+        if attached:
+            ws7 = _sheet(wb, "附頁", ["掃描檔", "頁", "屬於第幾頁的需求單", "說明"], [26, 5, 18, 60])
+            for f, _item, _res, note in attached:
+                ws7.append([f.file, f.page, f.attach_to or "", note])
+                ws7.cell(ws7.max_row, 4).fill = FILL[ATTACH]
+
         if excluded:
             ws5 = _sheet(wb, "已抽除", ["掃描檔", "頁", "編號-分號(辨識)", "抽除時間", "說明"], [26, 5, 24, 18, 40])
             for f, _item, _res, note in excluded:
@@ -2196,7 +2255,7 @@ def main():
 
     cnt = {k: sum(1 for r in rows if r[2] == k) for k in (*STATUSES, *SKIPPED)}
     print(f"\n完成：一致 {cnt[OK]}、不一致 {cnt[DIFF]}、需確認 {cnt[CHECK]}、已人工確認 {cnt[CONFIRMED]}、"
-          f"已修改 {cnt[FIXED]}、無法登錄 {cnt[NOTREG]}、已抽除 {cnt[EXCLUDED]}" +
+          f"已修改 {cnt[FIXED]}、無法登錄 {cnt[NOTREG]}、已抽除 {cnt[EXCLUDED]}、附頁 {cnt[ATTACH]}" +
           ("" if a.first else f"；減損單未對應 {sum(1 for it in ledger if not it.matched_by)} 筆"))
     print(f"報表：{out}")
     if a.first:

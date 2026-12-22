@@ -32,8 +32,8 @@ import 標籤 as labels
 
 VERSION = "1.1"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
-OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED = (
-    core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED)
+OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED, ATTACH = (
+    core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED, core.ATTACH)
 SKIPPED = core.SKIPPED
 ALL = (*core.STATUSES, *SKIPPED)
 # 霧藍柔和極簡配色（柔和主題.py）：灰藍底、白色圓角卡片、主色藍只用在主要按鈕與目前位置，其他顏色只表示狀態
@@ -52,10 +52,10 @@ GREEN_DOT = _P["ok_box"]
 LINE = "#C9D2DE"         # 步驟之間的線、未完成的圓圈
 # 已確認無誤、已修改和「一致」同樣用綠色，畫面比較單純；文字仍會標示狀態，前面加符號（不只靠顏色分辨）
 FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#566170", NOTREG: PURPLE,
-      REDUCED: "#2C6670"}
+      REDUCED: "#2C6670", ATTACH: "#6B6355"}
 BG = {OK: _P["ok_bg"], DIFF: _P["bad_bg"], CHECK: _P["chk_bg"], CONFIRMED: _P["ok_bg"], FIXED: _P["ok_bg"],
-      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", REDUCED: "#DDEFF0", "running": "#E6EDFB"}
-SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", REDUCED: "⊖",
+      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", REDUCED: "#DDEFF0", ATTACH: "#EEEBE4", "running": "#E6EDFB"}
+SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", REDUCED: "⊖", ATTACH: "↳",
        "running": "…"}
 
 
@@ -294,9 +294,16 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
 
         matcher = core.Matcher(ledger, register, ov=ov)
 
+        last_main = {}  # 每個檔案前一張需求單的頁碼（附頁歸到這一張）
+
         def finish(idx, f, name, pno):
             """比對一頁；分號寫一段的拆成每一件，各佔清單一列。回傳這頁佔了幾列。"""
             kids = core.expand_forms([f], ov)
+            if ov is not None and all(ov.is_attach(c) for c in kids):
+                for c in kids:
+                    c.attach_to = last_main.get(c.file, 0)
+            else:
+                last_main[f.file] = f.page
             for k, c in enumerate(kids):
                 if k:  # 第 2 件起：清單多一列（共用這頁的掃描圖）
                     page_start(idx + k, name, pno, f.preview)
@@ -695,7 +702,7 @@ class App(tk.Tk):
         Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：減損單和已登錄的品項比對（編號、分號）")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
-        for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, EXCLUDED):
+        for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, ATTACH, EXCLUDED):
             c = ttk.Label(line, text="", style=self._chip_style[key][0], cursor="hand2")
             c.pack(side="left", padx=(0, 6))
             c.bind("<Button-1>", lambda e, k=key: self.set_filter(k))
@@ -757,7 +764,7 @@ class App(tk.Tk):
         self.tree.bind("<Button-3>", self._page_menu)
         self.tree.bind("<Control-a>", self._select_all_pages)
         self.tree.bind("<Control-A>", self._select_all_pages)
-        for k in (*core.STATUSES, NOTREG, REDUCED, "running"):
+        for k in (*core.STATUSES, NOTREG, REDUCED, ATTACH, "running"):
             self.tree.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG.get(k, TEXT2))
         self.tree.tag_configure(EXCLUDED, background=BG[EXCLUDED], foreground=FG[EXCLUDED],
                                 font=(UI_FONT, 10, "overstrike"))  # 劃除線
@@ -770,6 +777,7 @@ class App(tk.Tk):
         self.menu.add_command(label="✖ 無法登錄", command=self.toggle_notreg)
         self.menu.add_command(label="⊘ 抽除此頁", command=self.toggle_exclude)
         self.menu.add_command(label="✓ 已登錄", command=self.toggle_registered)
+        self.menu.add_command(label="↳ 設為附頁", command=self.toggle_attach)
 
         f2 = ttk.Frame(left)
         left.add(f2, text="減損單未對應")  # 減損單的兩個分頁只在第 3、4 步顯示（_update_cards）
@@ -895,14 +903,19 @@ class App(tk.Tk):
         self.btn_registered = ttk.Button(r2, text="✓ 已登錄", command=self.toggle_registered, state="disabled", style="Act.TButton")
         self.btn_registered.pack(side="left", padx=(4, 0))
         Tooltip(self.btn_registered, "這張已經登錄進系統了（例如貼回登錄結果之前就登錄過）：\n之後複製登錄清單不再列入，再登錄失敗也不會被標成無法登錄")
-        self.btn_exclude = ttk.Button(r2, text="⊘ 抽除此頁", command=self.toggle_exclude, state="disabled", style="Act.TButton")
+        self.btn_attach = ttk.Button(r1, text="↳ 設為附頁", command=self.toggle_attach, state="disabled", style="Act.TButton")
+        self.btn_attach.pack(side="left", padx=(4, 0))
+        Tooltip(self.btn_attach, "照片、附件、印到第二頁的那張：歸到前一張需求單，不列入比對。\n"
+                                 "沒有需求單表格的頁會自動判成附頁；判錯了再按一次「不是附頁」")
+        self.btn_exclude = ttk.Button(r1, text="⊘ 抽除此頁", command=self.toggle_exclude, state="disabled", style="Act.TButton")
         self.btn_exclude.pack(side="left", padx=(4, 0))
         self._act_labels = [(self.btn_correct, "✎ 更正編號／分號", "✎ 更正")]
-        # 底部只放現在能按的按鈕；取消標記、抽除／恢復比較少用，只放在右鍵選單（按鈕留著給狀態判斷）
+        # 底部只放現在能按的按鈕；取消標記比較少用，只放在右鍵選單（按鈕留著給狀態判斷）
         self._act_rows = ((r1, (self.btn_mark_field, self.btn_mark_page)),
                           (r2, (self.btn_fixed, self.btn_correct, self.btn_notreg, self.btn_registered)))
+        # 整張紙的處理（附頁、抽除）放第一排右邊（第二排放不下）
+        self._act_right = {r1: (self.btn_attach, self.btn_exclude)}
         self.btn_unmark.pack_forget()
-        self.btn_exclude.pack_forget()
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
         # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有減損單）的對照，各佔一半
         # 高度固定（不隨欄位內容變），換欄位、換頁時預覽圖才不會上下跳；文字太長就截斷，滑鼠停著看完整內容
@@ -2354,9 +2367,11 @@ class App(tk.Tk):
         if kind == "fixed":
             return core.can_fix(self._eff(i)[0])
         if kind == "notreg":
-            return res != EXCLUDED
+            return res not in (EXCLUDED, ATTACH)
         if kind == "reg":
-            return f.ok and res != EXCLUDED
+            return f.ok and res not in (EXCLUDED, ATTACH)
+        if kind == "attach":
+            return res != EXCLUDED
         return True  # excl
 
     def _is_on(self, kind, i):
@@ -2364,7 +2379,7 @@ class App(tk.Tk):
         f, res = row[0], row[2]
         return {"page": lambda: self.ov.has_page(row), "fixed": lambda: self.ov.is_fixed(f),
                 "notreg": lambda: res == NOTREG, "excl": lambda: res == EXCLUDED,
-                "reg": lambda: self.ov.is_registered(f)}[kind]()
+                "reg": lambda: self.ov.is_registered(f), "attach": lambda: res == ATTACH}[kind]()
 
     def _targets(self, kind, idxs=None):
         """(選取的頁中可以做的, 是否全部都已經是開的)。全部都開的 → 按鈕是「取消」，否則一律打開。"""
@@ -2397,6 +2412,18 @@ class App(tk.Tk):
 
     def toggle_exclude(self):
         self._toggle_many("excl", "抽除", self.ov.set_excluded)
+
+    def toggle_attach(self):
+        """設為附頁（照片、附件、印到第二頁的那張）或取消；同一張拆開的每一件一起。"""
+        if not self._can_rematch("標記"):
+            return
+        idxs, all_on = self._targets("attach", self._with_siblings(self._sel_pages()))
+        if not idxs:
+            return
+        with self.ov.batch():
+            for i in idxs:
+                self.ov.set_attach(self.results[i][0][0], not all_on)
+        self._rematch()
 
     def toggle_notreg(self):
         self._toggle_many("notreg", "標記", lambda f, on: self.ov.set_notreg(f, on, "人工標記"))
@@ -2713,6 +2740,8 @@ class App(tk.Tk):
                                  state=st["excl"][0])
         self.menu.entryconfigure(7, label=("↺ 取消已登錄" if st["reg"][1] else "✓ 已登錄") + many,
                                  state=st["reg"][0])
+        self.menu.entryconfigure(8, label=("↺ 不是附頁" if st["attach"][1] else "↳ 設為附頁") + many,
+                                 state=st["attach"][0])
         self._popup(self.menu, e)
 
     def _action_state(self):
@@ -2721,9 +2750,9 @@ class App(tk.Tk):
         idle = bool(idxs) and self.final is not None and not self._running()
         st = {"n": len(idxs)}
         linked = self._with_siblings(idxs)  # 整頁無異常、已修改：同一張需求單拆開的每一件一起
-        for kind in ("page", "fixed", "notreg", "excl", "reg"):
-            tg, on = self._targets(kind, linked if kind in ("page", "fixed") else idxs)
-            needs_idle = kind in ("notreg", "excl", "reg")  # 這些會重新比對
+        for kind in ("page", "fixed", "notreg", "excl", "reg", "attach"):
+            tg, on = self._targets(kind, linked if kind in ("page", "fixed", "attach") else idxs)
+            needs_idle = kind in ("notreg", "excl", "reg", "attach")  # 這些會重新比對
             st[kind] = ("normal" if tg and (idle or not needs_idle) else "disabled", on)
         pg = self._targets("page", linked)[0]
         st["unpage"] = "normal" if any(self.ov.has_page(self.results[i][0]) for i in pg) else "disabled"
@@ -2756,6 +2785,8 @@ class App(tk.Tk):
                                       state=st["reg"][0])
         self.btn_fixed.configure(text=self._t("☐ 取消已修改", "☐ 取消") if st["fixed"][1] else "☑ 已修改",
                                  state=st["fixed"][0])
+        self.btn_attach.configure(text="↺ 不是附頁" if st["attach"][1] else self._t("↳ 設為附頁", "↳ 附頁"),
+                                  state=st["attach"][0])
         self._layout_actions(has and n >= 1)
         self._update_review_panel()
 
@@ -2765,13 +2796,17 @@ class App(tk.Tk):
             return
         shown_rows = 0
         for r, btns in self._act_rows:
+            rbtns = self._act_right.get(r, ())
             on = [b for b in btns if str(b.cget("state")) == "normal"] if any_sel else []
-            if [b for b in btns if b.winfo_manager()] != on:
-                for b in btns:
+            right = [b for b in rbtns if str(b.cget("state")) == "normal"] if any_sel else []
+            if [b for b in btns if b.winfo_manager()] != on or [b for b in rbtns if b.winfo_manager()] != right:
+                for b in (*btns, *rbtns):
                     b.pack_forget()
                 for k, b in enumerate(on):
                     b.pack(side="left", padx=(4 if k else 0, 0))
-            want = bool(on)
+                for k, b in enumerate(reversed(right)):  # 最後一個在最右邊
+                    b.pack(side="right", padx=(4, 0))
+            want = bool(on or right)
             if want and not r.winfo_manager():  # 第一排永遠在上面
                 if r is self._act_r1:
                     r.pack(fill="x", **({"before": self._act_r2} if self._act_r2.winfo_manager() else {}))
@@ -3084,7 +3119,8 @@ class App(tk.Tk):
         if page_res in SKIPPED:  # 已抽除／無法登錄：整頁變淡、蓋上字樣，不畫欄位框
             boxes = {}
             banner = {EXCLUDED: ("已抽除（不列入比對）", (120, 120, 120, 220)),
-                      REDUCED: ("清冊：已減損（不用登錄系統）", (44, 102, 112, 220))}.get(
+                      REDUCED: ("清冊：已減損（不用登錄系統）", (44, 102, 112, 220)),
+                      ATTACH: ("附頁（不列入比對）", (107, 99, 85, 220))}.get(
                 page_res, ("系統無法登錄（不列入比對）", (91, 74, 138, 220)))
             d.rectangle([0, 0, *base.size], fill=(255, 255, 255, 150))
             d.rectangle([0, 0, base.size[0], px(70)], fill=banner[1])
@@ -3276,6 +3312,7 @@ class App(tk.Tk):
             ("☐ 取消已修改" if res == FIXED else "☑ 已修改", "fixed", core.can_fix(self._eff(self.shown)[0])),
             ("✎ 更正編號／分號…", "correct", idle and res != EXCLUDED),
             ("↺ 取消無法登錄" if res == NOTREG else "✖ 無法登錄", "notreg", idle and res != EXCLUDED),
+            ("↺ 不是附頁" if res == ATTACH else "↳ 設為附頁", "attach", idle and res != EXCLUDED),
             ("↺ 恢復此頁" if res == EXCLUDED else "⊘ 抽除此頁", "exclude", idle),
             None,
         ]
@@ -3307,7 +3344,7 @@ class App(tk.Tk):
     def _do_action(self, act, field=None):
         """快捷鍵、拖移、右鍵選單共用。審核模式下，處理完會自動跳下一筆。"""
         rv = self._in_review
-        if not rv and act in ("fixed", "page_ok", "unmark", "correct", "notreg", "exclude") \
+        if not rv and act in ("fixed", "page_ok", "unmark", "correct", "notreg", "exclude", "attach") \
                 and self.shown in self.results and self.tree.exists(str(self.shown)) \
                 and self.tree.selection() != (str(self.shown),):
             self.tree.selection_set(str(self.shown))  # 快捷鍵、拖移、預覽右鍵只改畫面上這一頁（多選的頁用下方按鈕）
@@ -3334,6 +3371,8 @@ class App(tk.Tk):
             self.rv_notreg() if rv else self.toggle_notreg()
         elif act == "exclude":
             self.toggle_exclude()
+        elif act == "attach":
+            self.toggle_attach()
         elif act == "settings":
             self.open_keys_dialog()
 
