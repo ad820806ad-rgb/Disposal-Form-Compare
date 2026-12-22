@@ -160,4 +160,16 @@ reg = core.load_register(sorted((D / "清冊_xls與xlsx").iterdir()))
 check(reg.lookup("123456789", "0000999") is not None, ".xls 物品清冊讀得到（分號前面的 0 不影響）")
 check(reg.lookup("123456789", "123") is not None, ".xlsx 財產清冊讀得到")
 
+section("財產、物品清冊一起選：登錄清單一次只列一種")
+mixed = [(forms2[0], None, "一致", ""), (forms2[2], None, "一致", "")]  # 123 是財產、999 是物品
+ov2 = core.Overrides(w / "混合清冊_人工確認紀錄.json")
+text, inc, skip, kind = core.registration_list(mixed, reg, ov2)
+eq((text.split("\n"), kind), (["#PTOOL財產報廢", "123456789 123"], "財產"), "先列一種（一樣多時列先出現的財產）")
+eq(len(skip), 1, "物品的那一頁沒列入")
+has(skip[0][1], "這是物品，這次的清單是財產", "說明為什麼沒列入")
+has(skip[0][1], "再按一次「複製登錄清單」", "說明怎麼登錄另一種")
+core.apply_reg_results(forms2, [("123456789", "123", False, "")], ov2)  # 財產登錄完、貼回結果
+text, inc, skip, kind = core.registration_list(mixed, reg, ov2)
+eq((text.split("\n"), kind), (["#PTOOL物品報廢", "123456789 999"], "物品"), "再複製一次就是物品")
+
 finish()

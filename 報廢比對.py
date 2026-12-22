@@ -1785,7 +1785,7 @@ def _ranges(subs):
 def registration_list(rows, register: "Register | None", ov: "Overrides | None" = None):
     """第一輪檢查後，可以登錄系統的編號、分號清單（書籤「紙本批次登錄」的格式：一行「編號 分號」，分號可寫範圍）。
     rows 要是套用人工確認後的結果。已登錄過的（ov 有紀錄）不列入。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
-    seen, by_id, included, skipped, kinds = {}, {}, [], [], Counter()
+    seen, by_id, included, skipped, kinds, ready = {}, {}, [], [], Counter(), []
     for row in rows:
         f, _item, res, _note = row
         if res in SKIPPED:
@@ -1805,11 +1805,19 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
             skipped.append((row, f"和 {seen[k]} 重複，只列一次"))
             continue
         seen[k] = f"{f.file} {page_text(f)}"
-        by_id.setdefault(k[0], []).append(k[1])
-        included.append(row)
+        ready.append((row, k, reg.kind if reg is not None else ""))
         if reg is not None:
             kinds[reg.kind] += 1
+    # 書籤一次只能登錄一種（財產、物品是不同頁面）：清冊選了好幾種時，先列數量多的那種，
+    # 另一種列在「沒列入」；登錄完、貼回結果後（變成已登錄）再複製一次，就只剩另一種
     kind = kinds.most_common(1)[0][0] if kinds else ""
+    for row, k, kd in ready:
+        if kd and kd != kind:
+            skipped.append((row, f"這是{kd}，這次的清單是{kind}（書籤一次只能登錄一種）："
+                                 f"{kind}登錄完、貼回登錄結果後，再按一次「複製登錄清單」"))
+            continue
+        by_id.setdefault(k[0], []).append(k[1])
+        included.append(row)
     lines = [f"#PTOOL{kind}報廢"] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]
     return "\n".join(lines), included, skipped, kind
 
