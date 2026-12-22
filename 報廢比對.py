@@ -1180,6 +1180,9 @@ class Matcher:
         if f.mkey in seen:
             note.append(f"與 {seen[f.mkey]} 的編號重複")
         seen.setdefault(f.mkey, f"{f.file} {page_text(f)}")
+        if not cand and ambiguous_subs(f.values.get("分號")):
+            f.base = CHECK
+            return (f, None, CHECK, AMBIGUOUS_MSG.format(s=f.values.get("分號", "").strip()))
         if not cand:
             msg = (f"減損單上沒有 {f.key}：已登錄，卻不在減損單裡（漏掉了？）" if registered else
                    f"減損單上沒有 {f.key}，第 2 步也沒有登錄成功的紀錄：請確認有沒有登錄")
@@ -1223,6 +1226,9 @@ class Matcher:
                 if reg is not None:
                     note.append(f"編號辨識不穩定（{f.key} 或 {a}-{b}），已依 {a}-{b} 比對，請看圖確認")
                     break
+        if reg is None and ambiguous_subs(f.values.get("分號")):
+            f.base = CHECK
+            return (f, None, CHECK, AMBIGUOUS_MSG.format(s=f.values.get("分號", "").strip()))
         if reg is None:
             msg = f"清冊中找不到此編號 {f.key}（編號、分號可能寫錯，或已不在清冊中）"
             # 同一編號下，名稱、單價、購置日期都相符的其他分號 → 分號多半寫錯
@@ -1305,6 +1311,21 @@ RANGE_MAX = 300  # 一張需求單最多拆幾件（超過多半是辨識錯，�
 
 
 _SUB_SEP = r"[、,;.丶及和]"  # 好幾段分號之間的分隔（全形，，；．先經 NFKC 轉成半形）
+SUB_WIDTH = 7  # 系統裡的分號是 7 位數（0000123）
+
+
+def _merged_range(raw: str):
+    """兩個分號中間的符號整個沒讀到（0 0 0 01 2 3 0000124、0000123 0000124）→ (起號, 迄號)。
+    沒讀到的可能是「-」也可能是「、」（0000123、0000125 和 0000123-0000125 讀起來一模一樣，
+    猜成一段會多出 0000124），所以只有兩個號碼剛好連號（「-」和「、」結果一樣）才拆；
+    其他的回傳 None，畫面提示用更正自己填。必須剛好兩個完整的 7 位數、第 7 位和第 8 位之間有空白或其他字。"""
+    pos = [i for i, ch in enumerate(raw) if ch in "0123456789OoQDIl|"]
+    if len(pos) != 2 * SUB_WIDTH or pos[SUB_WIDTH] - pos[SUB_WIDTH - 1] < 2:
+        return None
+    d = norm_code("".join(raw[i] for i in pos))
+    if not d.isdigit() or int(d[SUB_WIDTH:]) != int(d[:SUB_WIDTH]) + 1:
+        return None
+    return d[:SUB_WIDTH], d[SUB_WIDTH:]
 
 
 def sub_range(s) -> list[str] | None:
@@ -1320,7 +1341,12 @@ def sub_range(s) -> list[str] | None:
         m = re.fullmatch(r"(\d+)(?:-(\d+))?", norm_code(x))
         if not m:
             return None
-        segs.append((m.group(1), m.group(2)))
+        seg = (m.group(1), m.group(2))
+        if seg[1] is None and len(seg[0]) > SUB_WIDTH:  # 超過 7 位數：多半是「-」沒讀到，兩個分號黏在一起
+            seg = _merged_range(x)
+            if seg is None:
+                return None  # 分不出來就不拆（一列，可以用更正自己填）
+        segs.append(seg)
     if not segs or (len(segs) == 1 and segs[0][1] is None):
         return None  # 只有一個分號
     base = segs[0][0]
@@ -1347,6 +1373,15 @@ def sub_range(s) -> list[str] | None:
         return None
     w = len(base) if base.startswith("0") else 0
     return [str(n).zfill(w) for n in nums]
+
+
+def ambiguous_subs(s) -> bool:
+    """分號讀到好幾個號碼黏在一起（例如 0000123 0000124 0000126：「-」和「、」都沒讀到），分不出怎麼拆。"""
+    return sub_range(s) is None and len(re.sub(r"\D", "", norm_code(s))) > SUB_WIDTH
+
+
+AMBIGUOUS_MSG = ("分號讀到好幾個號碼（{s}），中間的「-」或「、」沒讀到，分不出是一段還是跳號："
+                 "請按「更正編號／分號」照紙本填（例如 0000123-0000124、0000126），會拆成每一件一列")
 
 
 def split_form(f: FormResult) -> list[FormResult]:

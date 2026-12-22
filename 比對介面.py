@@ -2266,14 +2266,26 @@ class App(tk.Tk):
 
     def mark_fields(self, on=True):
         sel = [d for d in self._selected_fields() if d[5] != OK]
-        for d in sel:
-            self.ov.set_field(d, on)
+        names = {d[2] for d in sel}
+        idxs = [self.shown] if sel else []
+        with self.ov.batch():
+            for d in sel:
+                self.ov.set_field(d, on)
+            # 同一張需求單拆開的其他件：紙本是同一張，同一個欄位一起標
+            for j in self._siblings(self.shown):
+                hit = False
+                for d in self.results[j][1]:
+                    if d[2] in names and d[5] != OK:
+                        self.ov.set_field(d, on)
+                        hit = True
+                if hit:
+                    idxs.append(j)
         if on:
             self._learn_typos(sel)
-        self._after_mark()
+        self._after_mark(idxs)
 
     def mark_page(self, on=True):
-        idxs = self._targets("page")[0]
+        idxs = self._targets("page", self._with_siblings(self._sel_pages()))[0]
         with self.ov.batch():
             for i in idxs:
                 self.ov.set_page(self.results[i][0], on)
@@ -2291,10 +2303,15 @@ class App(tk.Tk):
 
     def unmark(self):
         """取消：有選欄位就取消那些欄位（目前顯示的頁），同時取消選取的頁的整頁標記。"""
-        idxs = self._targets("page")[0]
+        idxs = self._targets("page", self._with_siblings(self._sel_pages()))[0]
+        names = {d[2] for d in self._selected_fields()}
         with self.ov.batch():
             for d in self._selected_fields():
                 self.ov.set_field(d, False)
+            for j in self._siblings(self.shown) if names else ():
+                for d in self.results[j][1]:
+                    if d[2] in names:
+                        self.ov.set_field(d, False)
             for i in idxs:
                 self.ov.set_page(self.results[i][0], False)
         self._after_mark(idxs)
@@ -2308,6 +2325,22 @@ class App(tk.Tk):
         if not sel and self.shown in self.results:
             sel = [self.shown]
         return sel
+
+    def _siblings(self, i):
+        """同一張需求單（一段分號）拆開的其他件。"""
+        if i not in self.results:
+            return []
+        f = self.results[i][0][0]
+        if not f.part:
+            return []
+        return [j for j in sorted(self.results) if j != i and self.results[j][0][0].part
+                and self.results[j][0][0].parent_sig == f.parent_sig]
+
+    def _with_siblings(self, idxs):
+        out = list(idxs)
+        for i in idxs:
+            out += [j for j in self._siblings(i) if j not in out]
+        return out
 
     def _select_all_pages(self, _e=None):
         self.tree.selection_set([str(i) for i in sorted(self.results) if self.tree.exists(str(i))])
@@ -2499,7 +2532,8 @@ class App(tk.Tk):
 
     # ---------- 已修改（紙本已更正）
     def toggle_fixed(self, idx=None):
-        idxs, all_on = self._targets("fixed", None if idx is None else [idx] if idx in self.results else [])
+        base = self._sel_pages() if idx is None else [idx] if idx in self.results else []
+        idxs, all_on = self._targets("fixed", self._with_siblings(base))
         if not idxs:
             return
         with self.ov.batch():
@@ -2686,11 +2720,12 @@ class App(tk.Tk):
         idxs = self._sel_pages()
         idle = bool(idxs) and self.final is not None and not self._running()
         st = {"n": len(idxs)}
+        linked = self._with_siblings(idxs)  # 整頁無異常、已修改：同一張需求單拆開的每一件一起
         for kind in ("page", "fixed", "notreg", "excl", "reg"):
-            tg, on = self._targets(kind, idxs)
+            tg, on = self._targets(kind, linked if kind in ("page", "fixed") else idxs)
             needs_idle = kind in ("notreg", "excl", "reg")  # 這些會重新比對
             st[kind] = ("normal" if tg and (idle or not needs_idle) else "disabled", on)
-        pg = self._targets("page", idxs)[0]
+        pg = self._targets("page", linked)[0]
         st["unpage"] = "normal" if any(self.ov.has_page(self.results[i][0]) for i in pg) else "disabled"
         one = idxs[0] if len(idxs) == 1 else None
         # 沒讀到編號或分號的頁也可以更正（自己輸入編號、分號後就照它比對）
