@@ -458,12 +458,12 @@ class UI:
         self.click(self.button(dlg, button))
         self.pump(200)
 
-    def shot(self, name):
-        """存畫面截圖到工作資料夾（看版面用，不影響結果）。"""
+    def shot(self, name, dlg=None):
+        """存畫面截圖到工作資料夾（看版面用，不影響結果）。dlg：開著的對話框，留在最上面。"""
         from PIL import ImageGrab
         a = self.app
         a.attributes("-topmost", True)
-        a.lift()
+        (dlg or a).lift()
         a.update()
         a.after(400)
         a.update()

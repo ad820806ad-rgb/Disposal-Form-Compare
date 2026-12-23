@@ -493,7 +493,13 @@ class FormResult:
     ocr_key: str = ""                            # 辨識當下的編號-分號；人工更正後仍用它識別這一頁
     orig: dict = field(default_factory=dict)     # 人工更正過的欄位 -> (原辨識值, 原落選值)
     locked: bool = False                         # 編號、分號經人工確認（更正視窗按了確定）：比對時不猜別的編號
+    auto: tuple | None = None                    # 手動填寫的頁：原本辨識到的 (values, alts)；None＝不是手動填寫
     error: str = ""                              # 辨識這頁時發生錯誤（這頁標成需確認，其他頁照常辨識；不存進暫存，下次重試）
+
+    @property
+    def manual(self):
+        """這頁讀不到需求單表格，內容是使用者手動填寫的。"""
+        return self.auto is not None
 
     @property
     def key(self):
@@ -805,6 +811,9 @@ def _part_dir(key: str) -> Path:
 
 
 def _page_meta(f: FormResult) -> dict:
+    if f.manual:  # 手動填寫的內容存在人工確認紀錄；暫存只存原本的辨識結果（讀不到表格）
+        return dict(page=f.page, ok=False, values=f.auto[0], alts=f.auto[1], boxes=f.boxes,
+                    scale=f.scale, note=f.note, ocr_key=f.ocr_key)
     values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值（人工更正另存在人工確認紀錄）
     alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
     return dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
@@ -1112,7 +1121,8 @@ def learn_typos(details, typos: Typos | None = None) -> int:
     n = 0
     for d in details:
         f, _item, fname, _fv, lv, res, _why, rv = d[:8]
-        if res == OK or fname not in TEXT_FIELDS or fname in getattr(f, "orig", {}):
+        if res == OK or fname not in TEXT_FIELDS or fname in getattr(f, "orig", {}) \
+                or getattr(f, "manual", False):  # 手動填寫的不是辨識結果，不能拿來學錯字
             continue
         raw = f.values.get(fname, "")
         if raw and typos.fix(fname, raw):
@@ -1195,7 +1205,7 @@ class Matcher:
             if fname in f.orig:
                 why += f"；已人工更正，原辨識「{f.orig[fname][0]}」"
             elif f.locked:
-                why += "；已人工確認"
+                why += "；手動填寫" if f.manual else "；已人工確認"
             details.append((f, item, fname, f.values.get(fname, ""), ledger_value(fname, item), OK,
                             why, register_value(fname, reg)))
         if self.register is not None and reg is None:
@@ -1259,7 +1269,7 @@ class Matcher:
         """逐欄比對，結果加進 details；回傳整頁的 row。"""
         for fname in FORM_FIELDS:
             raw = f.values.get(fname)
-            auto = None if fname in f.orig else self.typos.fix(fname, raw)  # 人工更正過的不動
+            auto = None if fname in f.orig or f.manual else self.typos.fix(fname, raw)  # 人工更正過的不動
             out = compare_field(fname, auto or raw, item, reg)
             if out is None:
                 continue  # 殘值處理清冊、清冊都沒有這個欄位
@@ -1272,12 +1282,12 @@ class Matcher:
                 res, why = CHECK, "多次辨識結果不同，其中一次相符，請看掃描圖確認"
             elif res == OK and f.alts.get(fname):
                 why = "多次辨識結果不同，已採多數"
-            if fname not in f.values:
-                res, why = CHECK, "需求單上找不到此欄位"
+            if fname not in f.values and not (f.manual and res == OK):  # 手動填寫：紙本、清冊都空白就是一致
+                res, why = CHECK, "手動填寫時沒有填這一欄" if f.manual else "需求單上找不到此欄位"
             if fname in f.orig:
                 why = "；".join(x for x in (why, f"已人工更正，原辨識「{f.orig[fname][0]}」") if x)
             elif f.locked and fname in ("編號", "分號"):
-                why = "；".join(x for x in (why, "已人工確認") if x)
+                why = "；".join(x for x in (why, "手動填寫" if f.manual else "已人工確認") if x)
             details.append((f, item, fname, fv, lv, res, why, rv))
             worst = max(worst, res, key=RANK.get)
             if res != OK:
@@ -1423,7 +1433,7 @@ class Overrides:
             self.save()
         return True
 
-    # 人工更正編號、分號（辨識錯，或紙本已改正）
+    # 人工更正編號、分號（辨識錯，或紙本已改正）；讀不到表格的頁則是手動填寫的各欄位
     def correction(self, f) -> dict:
         return self.keys.get(self.excl_sig(f), {})
 
@@ -1437,16 +1447,24 @@ class Overrides:
         self.save()
 
     def apply_correction(self, f):
-        """把人工更正的值套到辨識結果：先還原成原辨識值，再套目前的更正（可以重複呼叫）。"""
+        """把人工更正的值套到辨識結果：先還原成原辨識值，再套目前的更正（可以重複呼叫）。
+        讀不到需求單表格的頁：有手動填寫的內容（編號、分號都有）就當成讀到的內容，照常比對。"""
+        if f.manual:
+            f.values, f.alts = f.auto
+            f.auto, f.ok = None, False
         for fname, (v, alts) in f.orig.items():
             f.values[fname] = v
             if alts:
                 f.alts[fname] = alts
         f.orig = {}
         f.locked = False
-        if not f.ok:
-            return
         corr = self.correction(f)
+        if not f.ok:
+            if corr.get("編號") and corr.get("分號"):
+                f.auto = (f.values, f.alts)
+                f.values, f.alts = {k: v for k, v in corr.items() if k in FORM_FIELDS}, {}
+                f.ok = f.locked = True
+            return
         f.locked = bool(corr)  # 有紀錄＝使用者在更正視窗按過確定（值和辨識的一樣也算：確認這就是正確的編號）
         for fname, v in corr.items():
             if norm_code(v) != norm_code(f.values.get(fname)):
@@ -1464,10 +1482,10 @@ class Overrides:
         self._set(self.fixed, self.excl_sig(f), on)
 
     # 抽除：以檔名＋頁碼＋辨識到的編號識別（不含比對結果，抽除後重新比對也不會失效；
-    # 用辨識當下的編號，人工更正編號後也不會失效）
+    # 用辨識當下的編號，人工更正編號後也不會失效；手動填寫的頁辨識不到編號，填寫前後都是空的）
     @staticmethod
     def excl_sig(f):
-        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok else ''}"
+        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok and not f.manual else ''}"
 
     def is_excluded(self, f):
         return self.excl_sig(f) in self.excluded

@@ -4,7 +4,7 @@
 import random
 import re
 
-from 共用 import FORMS_PDF, HARD_PDF, UI, check, eq, finish, has, real, section
+from 共用 import FORMS_PDF, HARD_PDF, UI, check, eq, finish, has, real, section, walk
 import 排序引導 as sorter  # noqa: E402
 
 section("排序方法（很多張亂序，各種堆數）")
@@ -49,6 +49,28 @@ def r2(u):
     app._ps_hint()
     has(ps["lbl_hint"].cget("text"), "發 3 輪", "2 堆、6 張 → 3 輪")
     u.click(ps["btn_go"])
+
+    section("每輪、每疊的第一張，進度滑桿")
+    deal = ps["plan"][0].deal
+    has(ps["lbl_round1"].cget("text"), app._sheet_text(deal[0][0]), "寫出第 1 輪第一張是哪張")
+    for d in range(2):
+        n0, first = next((n, s) for n, (s, x) in enumerate(deal) if x == d)
+        v = ps["tree"].item(str(d), "values")
+        check(v[1] == str(n0 + 1) and v[2] == app._sheet_text(first), f"第 {d + 1} 堆的第一張是哪張", v)
+    has(ps["lbl_first"].cget("text"), "第一張", "第 1 張放下去時提示是那堆的第一張")
+    sc = ps["scale"]
+    y = sc.winfo_height() // 2
+    x0, _ = sc.coords(0)
+    x5, _ = sc.coords(5)
+    u.drag(sc, int(x0), y, int(x5 - x0), 0)
+    eq(ps["j"], 5, "滑桿拖到最右邊 → 第 6 張")
+    eq(ps["lbl_sheet"].cget("text"), app._sheet_text(deal[5][0]), "畫面換成第 6 張")
+    has(ps["lbl_where"].cget("text"), "第 6 / 6 張", "進度文字一起變")
+    u.click(sc, int(sc.coords(2)[0]), y)
+    eq(ps["j"], 2, "點軌道直接跳到那裡（第 3 張）")
+    u.drag(sc, int(sc.coords(2)[0]), y, int(x0 - sc.coords(2)[0]), 0)
+    eq(ps["j"], 0, "拖回第 1 張")
+    u.shot("發牌.png", ps["dlg"])
     stack, piles, passes = list(scan), None, 0
     while True:
         if "lbl_pile" in ps and ps["lbl_pile"].winfo_exists():  # 發牌畫面：照畫面拿最上面那張放到第幾堆
@@ -64,10 +86,13 @@ def r2(u):
             stack = [s for j in order for s in piles[j]]
             piles, passes = None, passes + 1
             last = "✓" in ps["collect_btn"].cget("text")
+            has(ps["lbl_top"].cget("text"), app._sheet_text(stack[0]), "疊好後最上面那張（下一輪第一張）寫對")
             if passes == 1:  # 剛換到「疊起來」馬上又按 Enter（例如按住不放）：不算，不會跳過疊牌
                 real.key(ps["dlg"], "Return", ms=100)
                 check(ps["collect_btn"].winfo_exists() and "lbl_collect" in ps and ps["lbl_collect"].winfo_exists(),
                       "剛換畫面就按 Enter 不會跳過「疊起來」")
+            if passes == 1:
+                u.shot("疊起來.png", ps["dlg"])
             u.click(ps["collect_btn"])
             u.pump(300)  # 防抖：同一個鍵 0.25 秒內再按不算
             if last:
@@ -79,6 +104,17 @@ def r2(u):
     eq(stack, target, "照提示排完，由上到下就是清冊順序")
     eq(ps["list"].size(), 6, "最後列出排好的順序")
     has(ps["list"].get("end"), "清冊上沒有", "清冊上沒有的在最後")
+    u.close_dialogs()
+
+    section("已抽除的需求單不排")
+    gone = scan[1]
+    u.right_click_row(gone, "抽除此頁")
+    eq(app.results[gone][0][2], "已抽除", "抽除第 2 頁")
+    n = len(u.dialogs())
+    u.click(app.btn_sort)
+    dlg = u.wait_dialog(n)
+    check(gone not in app.ps["scan"] and gone not in app.ps["target"] and len(app.ps["scan"]) == 5, "剩 5 張，沒有抽除的那張")
+    check(any("已抽除的 1 張不排" in str(w.cget("text")) for w in walk(dlg) if isinstance(w, u.ui.ttk.Label)), "畫面寫已抽除的不排")
     u.close_dialogs()
     u.close()
 
