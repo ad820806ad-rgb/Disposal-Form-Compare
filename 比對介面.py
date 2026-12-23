@@ -34,7 +34,7 @@ import 標籤 as labels
 import 排序引導 as sorter
 import 列印 as printing
 
-VERSION = "1.4"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.4a"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED, ATTACH = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED, core.ATTACH)
@@ -79,14 +79,14 @@ STEPS = [
     ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
     ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的殘值處理清冊單號，查完貼回來。"),
     ("下載殘值處理清冊", "放進資料夾", "從財產系統下載物品殘值處理清冊 PDF，放進殘值處理清冊資料夾。"),
-    ("第二輪比對", "和已登錄的品項對", "確認殘值處理清冊上的品項和已登錄的相符（名稱、單價、日期和清冊比，次要）。"),
+    ("第二輪比對", "和已登錄的品項對", "確認殘值處理清冊上的品項和已登錄的相符（編號、分號）。"),
 ]
 
 # 每一步的小步驟（點上方的步驟，下面的面板列出 a、b、c…）
 SUBSTEPS = [
     ["選需求單掃描 PDF（可以加入多份、勾選要比對的）、清冊 Excel；點檔名可以換",
      "按「開始檢查」，等辨識、比對完",
-     "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」；沒讀到編號的按「手動填寫編號／分號」",
+     "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」，沒讀到編號按「手動填寫」",
      "系統登錄不了（之前報廢過）的按「無法登錄」"],
     ["按「複製登錄清單」",
      "到「物品帳務異動登錄」建好減損異動單，點書籤按「從剪貼簿貼上」，選處理方式",
@@ -99,14 +99,14 @@ SUBSTEPS = [
      "按「開啟殘值處理清冊資料夾」，把 PDF 放進去",
      "要印紙本：按「列印殘值處理清冊…」（A4 橫向、雙面、彩色都設好了）"],
     ["按「開始比對」",
-     "按「開始審核」：已登錄卻不在殘值處理清冊上的是不一致；名稱、單價、日期和清冊不同是需確認（次要）",
+     "按「開始審核」：已登錄卻不在殘值處理清冊上的是不一致（只比編號、分號）",
      "按「紙本排序…」，照殘值處理清冊的順序排紙本",
      "按「開啟報表」看結果"],
 ]
 
 
 def substeps_text(i):
-    return "\n".join(f"{chr(ord('a') + k)}. {t}" for k, t in enumerate(SUBSTEPS[i]))
+    return "\n".join(f"{chr(ord('a') + k)}.\u00a0{t}" for k, t in enumerate(SUBSTEPS[i]))
 
 
 # 可自訂快捷鍵的動作：(名稱, 預設鍵)。設定存在 介面設定.json
@@ -118,6 +118,8 @@ ACTIONS = {
     "correct": ("更正編號／分號（沒讀到的頁：手動填寫）", "e"),
     "notreg": ("無法登錄", "n"),
 }
+# 「查清冊」下面列出的資料
+FIND_FIELDS = ("名稱", "狀態", "廠牌", "型式", "單價", "保管人", "保管單位", "購置日期", "入帳日期", "可報廢日期", "這次的需求單")
 # 在預覽圖上按住拖移：方向 → 動作
 GESTURE_ACTIONS = {"fixed": "已修改", "field_ok": "欄位無異常", "page_ok": "整頁無異常", "unmark": "取消標記",
                    "correct": "更正編號／分號", "notreg": "無法登錄", "none": "（不做事）"}
@@ -500,6 +502,8 @@ class App(tk.Tk):
         self.bind("<Shift-F3>", lambda e: None if self._key_repeat(e) else self.goto_pending(-1))
         self.bind("<Control-f>", lambda e: (self.ent_search.focus_set(), self.ent_search.select_range(0, "end")))
         self.bind("<Control-F>", lambda e: (self.ent_search.focus_set(), self.ent_search.select_range(0, "end")))
+        self.bind("<Control-g>", lambda e: self.open_register_search())
+        self.bind("<Control-G>", lambda e: self.open_register_search())
         self.bind("<Control-0>", lambda e: self.reset_zoom())
         self.bind("<KeyPress>", self._on_key)  # 自訂快捷鍵（W／S／A／D…）
         # 防抖：按住不放（系統自動重複）、短時間連按，同一個快捷鍵只算一次
@@ -694,6 +698,9 @@ class App(tk.Tk):
         self.btn_labels = ttk.Button(inner, text="產生標籤…", width=-1, command=self.open_labels)
         self.btn_labels.pack(side="right", padx=(0, 6))
         Tooltip(self.btn_labels, "用清冊或這次需求單上的品項產生財產／物品標籤（Word）")
+        self.btn_find = ttk.Button(inner, text="查清冊…", width=-1, command=self.open_register_search)
+        self.btn_find.pack(side="right", padx=(0, 6))
+        Tooltip(self.btn_find, "輸入編號、分號，看清冊上的名稱、單價、保管人、狀態（Ctrl+G）；不用先選需求單")
         self.btn_new = ttk.Button(inner, text="比對新文件", width=-1, command=self.new_document)
         self.btn_new.pack(side="right", padx=(0, 6))
         Tooltip(self.btn_new, "換一份需求單掃描 PDF，從第 1 步重新跑一次（清冊沿用現在選的）")
@@ -796,7 +803,7 @@ class App(tk.Tk):
         # 排版優先順序：統計數字 → 按鈕 → 進度文字 → 進度條（視窗窄時後面的先被壓縮）
         self.lbl_round = tk.Label(line, text="", font=(UI_FONT, 10, "bold"), fg=TEXT2)
         self.lbl_round.pack(side="left", padx=(0, 8))
-        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：殘值處理清冊和已登錄的品項比對（名稱、單價、日期和清冊比，次要）")
+        Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：殘值處理清冊和已登錄的品項比對（編號、分號）")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
         for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, ATTACH, EXCLUDED):
@@ -1320,6 +1327,148 @@ class App(tk.Tk):
         self._layout.setdefault("inputs", {})[kind] = str(Path(f))
         self._save_layout()
         return True
+
+    # ---------- 查清冊：輸入編號、分號，看清冊上的資料
+    FIND_MAX = 300  # 清單最多列幾筆
+
+    def open_register_search(self):
+        """「查清冊」視窗：不用選需求單，打編號（一部分也可以）、分號就列出清冊上符合的品項。"""
+        fd = getattr(self, "fd", None)
+        if fd and fd["dlg"].winfo_exists():
+            fd["dlg"].lift()
+            return
+        dlg = self._dialog("查清冊")
+        frm = ttk.Frame(dlg, padding=18)
+        frm.pack(fill="both", expand=True)
+        fd = self.fd = dict(dlg=dlg, items=[], reg=None, job=None)
+        ttk.Label(frm, text="查清冊", font=(UI_FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(frm, text="編號打一部分也可以；分號前面的 0 不用打，可以寫一段（1-9）。只填一個也可以。",
+                  style="Sub.TLabel").pack(anchor="w", pady=(2, 10))
+        q = ttk.Frame(frm)
+        q.pack(fill="x", pady=(0, 6))
+        fd["var_id"], fd["var_sub"] = tk.StringVar(), tk.StringVar()
+        ttk.Label(q, text="編號").pack(side="left")
+        fd["ent_id"] = ttk.Entry(q, textvariable=fd["var_id"], width=24)
+        fd["ent_id"].pack(side="left", padx=(6, 16))
+        ttk.Label(q, text="分號").pack(side="left")
+        fd["ent_sub"] = ttk.Entry(q, textvariable=fd["var_sub"], width=12)
+        fd["ent_sub"].pack(side="left", padx=(6, 16))
+        fd["btn_clear"] = ttk.Button(q, text="清除", command=self._find_clear)
+        fd["btn_clear"].pack(side="left")
+        fd["lbl"] = ttk.Label(frm, text=" ")
+        fd["lbl"].pack(anchor="w", pady=(2, 4))
+        lf = ttk.Frame(frm)
+        lf.pack(fill="both", expand=True)
+        cols = (("key", "編號－分號", 190, "w"), ("name", "名稱", 210, "w"), ("price", "單價", 90, "e"),
+                ("date", "購置日期", 90, "center"), ("keeper", "保管人", 90, "w"), ("status", "狀態", 80, "center"))
+        tv = fd["tree"] = ttk.Treeview(lf, columns=[c[0] for c in cols], show="headings", height=8, selectmode="browse")
+        for c, t, w, a in cols:
+            tv.heading(c, text=t)
+            tv.column(c, width=w, minwidth=40, stretch=c == "name", anchor=a)
+        tv.tag_configure("gone", foreground=ORANGE)
+        sb = ttk.Scrollbar(lf, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        # 下面列出選到那一筆的全部資料（清單放不下的廠牌、型式、保管單位…）
+        det = ttk.Frame(frm)
+        det.pack(fill="x", pady=(10, 0))
+        fd["det"] = {}
+        for i, k in enumerate(FIND_FIELDS):
+            r, c = divmod(i, 2)
+            ttk.Label(det, text=k, style="Sub.TLabel").grid(row=r, column=c * 2, sticky="nw", padx=(0, 10), pady=1)
+            v = fd["det"][k] = ttk.Label(det, text=" ", wraplength=270, justify="left")
+            v.grid(row=r, column=c * 2 + 1, sticky="nw", pady=1)
+            det.columnconfigure(c * 2 + 1, weight=1, minsize=280)
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(10, 0))
+        ttk.Button(b, text="關閉", command=dlg.destroy).pack(side="right")
+        for v in (fd["var_id"], fd["var_sub"]):
+            v.trace_add("write", lambda *a: self._find_later())
+        for e in (fd["ent_id"], fd["ent_sub"]):
+            e.bind("<Return>", lambda ev: self._find_run())
+            e.bind("<Down>", lambda ev: self._find_move(1))
+            e.bind("<Up>", lambda ev: self._find_move(-1))
+        tv.bind("<<TreeviewSelect>>", lambda e: self._find_show())
+        self._fit_styles(frm)
+        self._find_run()
+        dlg.after(80, fd["ent_id"].focus_force)
+
+    def _find_later(self):
+        """打字停一下再查（清冊可能上萬筆，不要每個字都查）。"""
+        fd = self.fd
+        if fd["job"]:
+            fd["dlg"].after_cancel(fd["job"])
+        fd["job"] = fd["dlg"].after(150, self._find_run)
+
+    def _find_clear(self):
+        fd = self.fd
+        fd["var_id"].set("")
+        fd["var_sub"].set("")
+        self._find_run()
+        fd["ent_id"].focus_set()
+
+    def _find_run(self):
+        fd = self.fd
+        if fd["job"]:
+            fd["dlg"].after_cancel(fd["job"])
+            fd["job"] = None
+        a, b = fd["var_id"].get().strip(), fd["var_sub"].get().strip()
+        reg = self._label_register()
+        items = reg.search(a, b) if reg else []
+        if reg is None:
+            files = self._register_files()
+            ld = self.reg_cache.current()
+            if files and not (ld is not None and ld.done.is_set() and ld.error is not None):
+                txt, color = "清冊還在讀，讀好會自動查…", TEXT2
+                fd["job"] = fd["dlg"].after(300, self._find_run)
+            else:
+                txt, color = ("清冊讀不到，請檢查檔案。" if files else "還沒選清冊：請先關掉這個視窗，在第 1 步選清冊 Excel。"), RED
+        elif not a and not b:
+            txt, color = f"清冊共 {len(reg)} 筆，請輸入編號或分號。", TEXT2
+        elif not items:
+            txt, color = "清冊上沒有符合的品項。", RED
+        else:
+            more = f"（只列前 {self.FIND_MAX} 筆，請多打幾個字）" if len(items) > self.FIND_MAX else ""
+            txt, color = f"找到 {len(items)} 筆{more}", TEXT
+        fd["lbl"].configure(text=txt, foreground=color)
+        tv = fd["tree"]
+        tv.delete(*tv.get_children())
+        fd["items"] = items = items[:self.FIND_MAX]
+        for i, it in enumerate(items):
+            v = it.values
+            tv.insert("", "end", iid=str(i), tags=("gone",) if it.status and "現存" not in it.status else (), values=(
+                f"{v.get('編號', '')}－{v.get('分號', '')}", v.get("名稱", ""), core.register_value("單價", it) or "",
+                v.get("購置日期", ""), v.get("保管人", ""), it.status or "—"))
+        if items:
+            tv.selection_set("0")
+        self._find_show()
+
+    def _find_move(self, step):
+        """在輸入框按 ↑↓：換看上一筆、下一筆，不用離開輸入框。"""
+        tv = self.fd["tree"]
+        n = len(self.fd["items"])
+        if n:
+            cur = int(tv.selection()[0]) if tv.selection() else -1
+            i = str(min(n - 1, max(0, cur + step)))
+            tv.selection_set(i)
+            tv.see(i)
+        return "break"
+
+    def _find_show(self):
+        """下面的詳細資料：選到的那一筆；這次掃描裡有它的需求單就寫在哪一頁。"""
+        fd = self.fd
+        sel = fd["tree"].selection()
+        it = fd["items"][int(sel[0])] if sel and int(sel[0]) < len(fd["items"]) else None
+        vals = {}
+        if it is not None:
+            vals = {k: core.register_value(k, it) if k in core.REGISTER_COLUMNS else it.values.get(k) for k in FIND_FIELDS}
+            vals["狀態"] = it.status
+            key = core.match_key(it.values.get("編號"), it.values.get("分號"))
+            pages = [f"{_short_name(f.file)} {core.page_text(f)}" for f in self._forms() if f.ok and f.mkey == key]
+            vals["這次的需求單"] = "、".join(pages[:3]) + ("…" if len(pages) > 3 else "") if pages else "沒有"
+        for k, lb in fd["det"].items():
+            lb.configure(text=" " if it is None else vals.get(k) or "—")
 
     # ---------- 需求單掃描：預設一份，可以加入好幾份、自由勾選
     @staticmethod
@@ -4471,23 +4620,25 @@ class App(tk.Tk):
             return
         if self.folder_grid.winfo_manager():
             h -= self.folder_grid.winfo_reqheight()
-        size = ("xs" if w < 1060 else "s" if w < 1280 else "m", h < 800, w >= 1500)
+        size = ("xs" if w < 1060 else "s" if w < 1280 else "m", h < 800, w >= 1500, w >= 1400)
         if size == self._size:
             self._wrap_desc(w)
             return
         self._size = size
-        narrow, short, wide = size
+        narrow, short, wide, roomy = size
         show = lambda wd, on, **kw: (wd.pack(**kw) if on and not wd.winfo_manager() else
                                      wd.pack_forget() if not on and wd.winfo_manager() else None)
         # 五個步驟：夠寬才顯示程式名稱，步驟之間的線依寬度縮短
         show(self.lbl_app, wide, side="left", padx=(0, 28), before=self.step_bar)
-        for s in self.steps:
-            show(s["sub"], narrow != "xs", anchor="w")
+        brief = {"第一輪檢查": "第一輪", "第二輪比對": "第二輪", "下載殘值處理清冊": "下載清冊"}
+        for s, (title, _short, _desc) in zip(self.steps, STEPS):
+            show(s["sub"], narrow == "m", anchor="w")
+            s["title"].configure(text=title if narrow == "m" else brief.get(title, title))  # 窄的時候讓位給右邊的按鈕
         for c in self.step_lines:
-            c.configure(width=32 if wide else 16 if narrow == "m" else 8)
-            c.pack_configure(padx=10 if narrow == "m" else 6 if narrow == "s" else 2)
-        self.btn_new.configure(text="新文件" if narrow == "xs" else "比對新文件")  # 很窄時用短名稱，第 5 步才不會被擋住
-        self.btn_labels.configure(text="標籤…" if narrow == "xs" else "產生標籤…")
+            c.configure(width=32 if wide else 16 if roomy else 8)
+            c.pack_configure(padx=10 if roomy else 5 if narrow == "m" else 2)
+        self.btn_new.configure(text="新文件" if narrow != "m" else "比對新文件")  # 很窄時用短名稱，第 5 步才不會被擋住
+        self.btn_labels.configure(text="標籤…" if narrow != "m" else "產生標籤…")
         for p in self.panels:
             show(p["desc"], not short, anchor="w", before=p["info"])
             p["frame"].configure(pady=8 if short else 12)
@@ -4765,8 +4916,8 @@ class App(tk.Tk):
                                     bg=bg, fg=FG.get(r, TEXT))
         if self.first_round:
             rows = [("需求單（辨識）", fv), ("清冊", rv)]
-        else:  # 第二輪：殘值處理清冊 ↔ 已登錄（編號、分號）、殘值處理清冊 ↔ 清冊（其他欄位，次要）
-            rows = ([("已登錄", fv)] if fv else []) + [("殘值處理清冊", lv), ("清冊", rv)]
+        else:  # 第二輪：殘值處理清冊 ↔ 已登錄（編號、分號）；名稱只列出來參考
+            rows = ([("已登錄", fv)] if fv else []) + [("殘值處理清冊", lv)] + ([("清冊", rv)] if rv is not None else [])
         lab_f = tk.font.Font(font=self._cmp_cells[0][0].cget("font"))
         lw = max(lab_f.measure(t) for t, _ in rows) + 12 + 4  # 左欄寬度取最寬的標題
         for k, (lab, val) in enumerate(self._cmp_cells):

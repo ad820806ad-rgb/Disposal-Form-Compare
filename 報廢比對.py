@@ -321,6 +321,28 @@ class Register:
     def __len__(self):
         return len(self.items)
 
+    def search(self, item_id="", sub_no="") -> list[RegisterItem]:
+        """「查清冊」：編號打一部分也可以，分號要整個相同（前面的 0 不算；可以寫一段 1-9）。只填一個也可以。
+        編號欄也可以直接貼「編號-分號」。編號完全相同的排前面，再依編號、分號排。"""
+        code = norm_code(item_id)
+        raw = str(sub_no or "").strip()
+        subs = None
+        if raw:
+            subs = {_sub(s) for s in sub_range(raw) or [raw] if norm_code(s)}
+        if not code and not subs:
+            return []
+        pair = None
+        if code and subs is None and "-" in code:  # 貼了「編號-分號」（編號本身也可能有「-」，兩種都找）
+            a, b = code.rsplit("-", 1)
+            pair = (a, _sub(b))
+        out = []
+        for (cid, sub), its in self.index.items():
+            if (code in cid and (subs is None or sub in subs)) or (cid, sub) == pair:
+                rank = 0 if cid == code or (cid, sub) == pair else 1
+                out += [((rank, cid, len(sub), sub, it.row), it) for it in its]
+        out.sort(key=lambda t: t[0])
+        return [it for _k, it in out]
+
 
 def load_register(paths) -> Register | None:
     items = []
@@ -1168,8 +1190,8 @@ class Matcher:
         return self._check_ledger(f, details)
 
     def _check_ledger(self, f: FormResult, details: list):
-        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」都在殘值處理清冊上（編號、分號優先），
-        再把殘值處理清冊的名稱、廠牌、型式、單價、購置日期和清冊對一下（次要，不一樣標「需確認」）。
+        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」都在殘值處理清冊上（編號、分號），
+        避免登錄系統時打錯或漏掉。殘值處理清冊和清冊都是同一個財產系統匯出的，內容不用再互相比對。
         殘值處理清冊上有、但沒有任何已登錄頁對到的，會列在「殘值處理清冊未對應」。"""
         by_key, seen = self.by_key, self.seen
         reg = self._reg_lookup(f.values.get("編號"), f.values.get("分號"))
@@ -1209,23 +1231,9 @@ class Matcher:
                 why += "；已人工確認"
             details.append((f, item, fname, f.values.get(fname, ""), ledger_value(fname, item), OK,
                             why, register_value(fname, reg)))
-        if self.register is not None and reg is None:
-            note.append("清冊中找不到此品項，名稱、單價、日期未比對")
-        minor = []
-        for fname in ("名稱", "廠牌", "型式", "單價", "購置日期"):  # 次要：殘值處理清冊和清冊的內容
-            lv, rv = ledger_value(fname, item), register_value(fname, reg)
-            if lv is None or rv is None:
-                continue
-            if fname == "單價" and parse_number(rv) is not None:
-                rv = fmt_num(parse_number(rv))
-            r = OK if not norm_text(lv) and not norm_text(rv) else same(fname, lv, rv)
-            res, why = (OK, "") if r == OK else (CHECK, "次要：殘值處理清冊和清冊不同，請核對")
-            if res != OK:
-                minor.append(fname)
-            details.append((f, item, fname, "", lv, res, why, rv))
-        if minor:
-            note.append(f"次要：殘值處理清冊和清冊的{'、'.join(minor)}不同")
-            worst = CHECK
+        name = ledger_value("名稱", item)
+        if name:  # 殘值處理清冊上的名稱：方便認出是哪一件（只是參考，不比對）
+            details.append((f, item, "名稱", "", name, OK, "殘值處理清冊上的名稱（參考，不比對）", None))
         f.base = worst
         return (f, item, worst, "；".join(note))
 
@@ -2118,7 +2126,7 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     summary += [
         ("清冊品項數", len(register) if register is not None else "（未提供清冊，入帳日期未比對）", None),
         ("", "", None),
-        ("說明", "「不一致」：已登錄的品項不在殘值處理清冊上（編號、分號對不到）。殘值處理清冊和清冊的名稱、單價、日期不同時是「需確認」（次要）。"
+        ("說明", "「不一致」：已登錄的品項不在殘值處理清冊上（編號、分號對不到）。"
          if not first_round else "「不一致」：需求單和清冊的數字、日期、編號或文字不同，或清冊上已不是現存。", None),
         ("", "「需確認」：辨識不確定或差異很小，請看「欄位明細」中的掃描圖判斷。", None),
         ("", "「已確認無誤」：程式判定有問題，但已由人工檢查標記為無異常（說明欄保留原判定）。", None),

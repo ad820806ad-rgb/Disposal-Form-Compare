@@ -22,7 +22,8 @@ CHANGELOG = HERE / "更新紀錄.txt"
 
 
 def vkey(v):
-    return tuple(int(x) for x in v.split("."))
+    """版本先後：1.4 < 1.4a < 1.4b < 1.5。"""
+    return tuple((int(re.match(r"\d+", x).group()), re.sub(r"^\d+", "", x)) for x in v.split("."))
 
 
 def body(text):
@@ -42,7 +43,7 @@ def previous(version):
 def changelog(version):
     items, cur = [], None
     for line in CHANGELOG.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^\[v([\d.]+)\]\s*$", line)
+        m = re.match(r"^\[v([\w.]+)\]\s*$", line)
         if m:
             cur = m.group(1)
         elif cur == version and line.strip().startswith("- "):
