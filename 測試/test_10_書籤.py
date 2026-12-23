@@ -46,7 +46,7 @@ def mock(query, timeout=150):
         p = subprocess.run([EDGE, "--headless=new", f"--user-data-dir={prof}", "--allow-file-access-from-files",
                             "--disable-breakpad", "--no-first-run", "--virtual-time-budget=120000", "--dump-dom", url],
                            capture_output=True, timeout=timeout)
-        out = p.stdout.decode("utf-8", "replace")
+        out = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")  # Windows 的 Edge 輸出是 \r\n
     except subprocess.TimeoutExpired:
         out = "TIMEOUT"
     finally:
