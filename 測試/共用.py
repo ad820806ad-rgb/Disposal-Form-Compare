@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import json
+import ctypes
 import faulthandler
 import os
 import shutil
@@ -121,8 +123,9 @@ def write_register(folder: Path, override=None, extra_rows=()):
     return folder
 
 
-def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
-    """建立「測試/輸出/<name>」：需求單掃描、清冊、殘值處理清冊各一個子資料夾（和程式預設的資料夾名稱相同）。"""
+def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True, tick_all=True):
+    """建立「測試/輸出/<name>」：需求單掃描、清冊、殘值處理清冊各一個子資料夾（和程式預設的資料夾名稱相同）。
+    tick_all：好幾份需求單時全部勾好（像上次選過）；False＝什麼都沒選過，程式自己預載一份。"""
     w = OUT / name
     shutil.rmtree(w, ignore_errors=True)
     w.mkdir(parents=True)
@@ -133,7 +136,10 @@ def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
     (w / "殘值處理清冊").mkdir()
     shutil.copy(LEDGER_PDF, w / "殘值處理清冊")
     write_register(w / "清冊", register_override)
-    (w / "介面設定.json").write_text('{"tour_done": true}', encoding="utf-8")  # 不要自動跳出操作導覽
+    layout = {"tour_done": True}  # 不要自動跳出操作導覽
+    if tick_all and len(forms) > 1:
+        layout["inputs"] = {"forms_list": [[str(w / "需求單掃描" / Path(f).name), True] for f in forms]}
+    (w / "介面設定.json").write_text(json.dumps(layout, ensure_ascii=False), encoding="utf-8")
     if not REAL_OCR:  # 不能辨識（或指定用存好的結果）：放入存好的辨識結果，程式會當成辨識過
         shutil.copytree(OCR_FIXTURE, w / core.CACHE_DIR)
     elif cache and SHARED_CACHE.exists():
@@ -185,15 +191,32 @@ class UI:
 
     def _front(self):
         """視窗放到最上層、固定位置，真的滑鼠才點得到。"""
+        self.window(1440, 880)
         a = self.app
+        a.attributes("-topmost", True)
+        a.lift()
+        a.update()
+
+    def window(self, w, h):
+        """把視窗設成 w×h（100% 縮放時的大小）。螢幕縮放 150% 時放大成 1.5 倍，
+        和平常看到的版面一樣；螢幕放不下就最大化（平常開程式就是最大化）。回傳是否最大化。"""
+        a = self.app
+        s = a.winfo_fpixels("1i") / 96 if WIN else 1.0
+        W, H = round(w * s), round(h * s)
+        if WIN:
+            rc = (ctypes.c_long * 4)()
+            ctypes.windll.user32.SystemParametersInfoW(0x30, 0, rc, 0)  # 工作區（不含工作列）
+            if W > rc[2] - rc[0] or H + round(40 * s) > rc[3] - rc[1]:  # 加上標題列放不下
+                a.state("zoomed")
+                a.update()
+                return True
         try:
             a.state("normal")
         except Exception:
             pass
-        a.geometry("1440x880+0+0")
-        a.attributes("-topmost", True)
-        a.lift()
+        a.geometry(f"{W}x{H}+0+0")
         a.update()
+        return False
 
     # 執行
     def _exc(self, typ, val, tb):
@@ -202,20 +225,36 @@ class UI:
         self.close()
 
     def close(self):
+        """結束這個視窗：先停住事件迴圈，真正關掉視窗在 run() 裡迴圈停了之後做。
+        （在程式自己的事件裡直接關視窗，Windows 上有時關不乾淨，留下的事件會跑到下一個視窗裡出錯）"""
         save_shared_cache(self.w)
-        try:
-            for job in self.app.tk.call("after", "info"):  # 程式還排著的計時器一起取消，關掉後才不會報錯
-                self.app.after_cancel(job)
-        except Exception as e:
-            print("  （取消計時器失敗）", e)
-        try:
-            self.app.destroy()
-        except Exception as e:
-            print("  （關閉視窗失敗）", e)
+        self._cancel_jobs()
         try:
             self.app.quit()
         except Exception:
             pass
+
+    def _cancel_jobs(self):
+        try:
+            # 程式還排著的計時器一起取消，關掉後才不會報錯。用 Tcl 的 after cancel：after_cancel 會順便刪掉
+            # 計時器的 Python 回呼，但有些計時器是子元件排的，子元件關掉時又刪一次 → 關視窗失敗
+            for job in self.app.tk.splitlist(self.app.tk.call("after", "info")):
+                self.app.tk.call("after", "cancel", job)
+        except Exception as e:
+            print("  （取消計時器失敗）", e)
+
+    def _destroy(self):
+        """事件迴圈停了之後才關視窗（不在任何事件裡面）。"""
+        self._cancel_jobs()
+        try:
+            self.app.update()  # 把排著的畫面更新做完，關的時候才不會有做到一半的事件
+        except Exception:
+            pass
+        self._cancel_jobs()
+        try:
+            self.app.destroy()
+        except Exception as e:
+            print("  （關閉視窗失敗）", e)
 
     def run(self, first):
         """first(self) 是第一個步驟；每個步驟做完要呼叫下一步，最後呼叫 self.close()。"""
@@ -225,6 +264,7 @@ class UI:
         self.app.after(300, lambda: first(self))
         self.app.after(self.timeout * 1000, boom)
         self.app.mainloop()
+        self._destroy()
 
     def start(self, first_round, then):
         self.app.start(first_round)
@@ -458,12 +498,12 @@ class UI:
         self.click(self.button(dlg, button))
         self.pump(200)
 
-    def shot(self, name):
-        """存畫面截圖到工作資料夾（看版面用，不影響結果）。"""
+    def shot(self, name, dlg=None):
+        """存畫面截圖到工作資料夾（看版面用，不影響結果）。dlg：開著的對話框，留在最上面。"""
         from PIL import ImageGrab
         a = self.app
         a.attributes("-topmost", True)
-        a.lift()
+        (dlg or a).lift()
         a.update()
         a.after(400)
         a.update()

@@ -1,6 +1,6 @@
 """整套流程（開畫面）：① 第一輪 → 更正分號、勾已修改 → ② 複製登錄清單、貼回登錄結果 → ④ 第二輪。
 另外：書籤勾不上（待確認）的也標成無法登錄，抽除後不再列入。只用假資料。"""
-from 共用 import UI, check, eq, finish, has, section, walk
+from 共用 import UI, check, core, eq, finish, has, section, walk
 
 u = UI("02_整套流程")
 app = u.app
@@ -23,10 +23,10 @@ def r1(u):
     section("② 複製登錄清單、貼回登錄結果")
     u.step(1)
     desc = app.panels[1]["desc"]
-    check(desc.winfo_ismapped() and desc.cget("text").startswith("a. 按「複製登錄清單」") and "\nd. " in desc.cget("text"),
+    check(desc.winfo_ismapped() and desc.cget("text").replace("\xa0", " ").startswith("a. 按「複製登錄清單」") and "\nd. " in desc.cget("text").replace("\xa0", " "),
           "點上方「登錄系統」：下面列出小步驟 a～d", desc.cget("text"))
     u.click(app.btn_copy)
-    eq(app.clipboard_get(), "#PTOOL財產報廢\n123456789 123-124", "剪貼簿是登錄清單（重複的只列一次、連續分號合併）")
+    eq(app.clipboard_get(), "#PTOOL財產報廢\n123456789 123-124\n#變賣收入 123456789 123-124 89", "剪貼簿是登錄清單（重複的只列一次、連續分號合併）")
     d = u.dialogs()[-1]
     labels_txt = [w.cget("text") for w in walk(d) if isinstance(w, u.ui.ttk.Label)]
     check("已複製，請至「財產帳務異動登錄」" in labels_txt, "彈窗寫「已複製，請至財產帳務異動登錄」", labels_txt[:2])
@@ -45,6 +45,8 @@ def r2(u):
     has(u.card(4), "完成：2 頁都沒問題 ✓（另有無法登錄 1 頁）", "⑤卡片")
     has(app.lbl_prog.cget("text"), "3 頁沿用辨識", "不重新辨識")
     check(app.report.name.startswith("比對結果_"), "產生第二輪報表", app.report.name)
+    eq(app.report.parent.name, "報表", "報表放在「報表」資料夾")
+    eq(sorted(p.name for p in core.HERE.iterdir() if p.is_file()), [], "程式旁沒有散落的檔案")
     u.close()
 
 

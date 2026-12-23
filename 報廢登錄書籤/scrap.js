@@ -7,7 +7,8 @@
    下一步、完成由使用者自己按。做完按「複製結果」，貼回比對程式的「貼上登錄結果…」。
    偵察結果（物品減損頁，2026-12-15）：新增視窗「批次勾選異動資料／確認異動」和移動單相同
    （「物品編號/物品名稱」請選擇、master.ppCodeSemStart/End、更多條件、清除、搜尋、已建立 N 筆異動明細、thCheck0／check0..、設定異動資料、下一步）；
-   設定視窗「輸入批次異動設定」：一個下拉「*處理方式」、異動類別／減損原因只顯示、master.sellAmount 唯讀、關閉／確定。
+   設定視窗「輸入批次異動設定」：一個下拉「*處理方式」、異動類別／減損原因只顯示、master.sellAmount（預估變賣收入）選了「變賣」才能打字、關閉／確定。
+   處理方式是「變賣」時每一件自己一批，「預估變賣收入」填清單後面「#變賣收入 編號 分號 金額」的金額（比對程式算好的：清冊單價的 1/100，四捨五入）。
    選編號、勾選、每頁筆數、下拉的程式是從移動書籤（web-interact/fill.js）複製來的，那邊修了錯這裡也要跟著改。
    勾不上的列不停下來：記在 g.unchecked、跳過（多半已經處理過），結果輸出「待確認」；比對程式也標成無法登錄，使用者到系統確認後，已經處理過的用「抽除此頁」移除。
    測試：mock_scrap.html?autotest=1（&src=min、&kind=goods、&hiddencb=1、&manual=1、&wrongkind=1、&codemode=sel、&stuck=000002,000005）、?autotest=2 */
@@ -345,7 +346,7 @@
   function pad7(s) { s = String(s); return /^\d+$/.test(s) && s.length < 7 ? ('0000000' + s).slice(-7) : s; }
   function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
   function listKind(text) { var m = String(text || '').normalize('NFKC').match(/#PTOOL\s*(財產|物品)/); return m ? m[1] : ''; }
-  function parseBatch(text) {
+  function parseBatch(text, single) {  /* single：每一件自己一批（變賣：每件金額分開填） */
     var items = [], errs = [], seen = {};
     if (/#PTOOL[^\n]*移動/.test(String(text || '').normalize('NFKC'))) {
       return { groups: [], errs: ['這是移動單的清單，請改用「財產／物品移動」書籤。這個書籤只做報廢。'], count: 0, kind: '' };
@@ -377,13 +378,29 @@
     var groups = [], g = null;
     items.forEach(function (it) {
       var n = /^\d+$/.test(it.sub) ? +it.sub : null;
-      if (g && n !== null && g.last !== null && n === g.last + 1 && g.subs.length < 100 && codeKey(g.code) === codeKey(it.code)) {
+      if (!single && g && n !== null && g.last !== null && n === g.last + 1 && g.subs.length < 100 && codeKey(g.code) === codeKey(it.code)) {
         g.subs.push(it.sub); g.last = n; g.to = it.sub; return;
       }
       g = { code: it.code, from: it.sub, to: it.sub, subs: [it.sub], last: n, status: '', note: '' };
       groups.push(g);
     });
     return { groups: groups, errs: errs, count: items.length, kind: listKind(text) };
+  }
+  /* 處理方式是不是「變賣」（系統選項前面可能有代碼，例如「02 變賣」） */
+  function isSell(dm) { return norm(stripCode(dm)) === '變賣'; }
+  /* 清單後面的「#變賣收入 編號 分號 金額」→ { 編號|分號: 金額 } */
+  function sellMap(text) {
+    var map = {};
+    String(text || '').normalize('NFKC').split('\n').forEach(function (ln) {
+      var m = ln.trim().match(/^#變賣收入\s+(\S+)\s+(\S+)\s+(\d+)$/);
+      if (!m) { return; }
+      m[2].split(',').forEach(function (part) {
+        var r = part.match(/^(\d+)-(\d+)$/);
+        if (r && +r[2] - +r[1] <= 2000) { for (var n = +r[1]; n <= +r[2]; n++) { map[codeKey(m[1]) + '|' + n] = m[3]; } }
+        else { map[codeKey(m[1]) + '|' + subKey(part)] = m[3]; }
+      });
+    });
+    return map;
   }
   function gsig(g) { return [codeKey(g.code), g.from, g.to].join('|'); }
   function inBatch(g, code, sub) {
@@ -486,7 +503,25 @@
     saveBatch();
     return '';
   }
-  async function fillScrapDialog() {
+  /* 預估變賣收入：選了「變賣」才能打字，所以等它變成可以打字再填，填完確認系統真的收到 */
+  async function fillSellAmount(dlg, amount) {
+    function field() {
+      var ins = arr(dlg.querySelectorAll('input')).filter(function (e) { return visible(e) && e.getAttribute('role') !== 'combobox'; });
+      return ins.filter(function (e) { return /sellAmount$/i.test(e.getAttribute('name') || ''); })[0] ||
+        ins.filter(function (e) { return /預估變賣收入/.test(prevLabel(e)); })[0];
+    }
+    function got() { var e = field(); return !!e && norm(e.value).replace(/,/g, '').replace(/\.0+$/, '') === amount; }
+    if (!await waitFor(function () { var e = field(); return e && !e.readOnly && !e.disabled; }, 4000)) {
+      throw fatal('選了變賣，但「預估變賣收入」' + (field() ? '不能打字' : '找不到') + '。請檢查設定視窗');
+    }
+    for (var i = 0; i < 3; i++) {
+      setValue(field(), amount);
+      await sleep(200);
+      if (got()) { return; }
+    }
+    throw fatal('「預估變賣收入」填不進 ' + amount + '。請檢查設定視窗');
+  }
+  async function fillScrapDialog(g, count) {
     function combo() {
       var c = arr(D.querySelectorAll('input[role=combobox]')).filter(function (e) {
         if (P.contains(e) || !visible(e)) { return false; }
@@ -499,8 +534,20 @@
     if (!inp) { throw fatal('按了「設定異動資料」，但沒有出現設定視窗（或視窗裡找不到「處理方式」）'); }
     var dlg = popupOf(inp);
     var warn = await comboSelect(inp, S.batch.dm);
+    function gone() { return !inp.isConnected || !visible(inp); }
+    if (isSell(S.batch.dm)) {
+      /* 這次才手動改選變賣：這一批還是好幾件一起勾的，不能填同一個金額 */
+      if (count > 1) { throw fatal('變賣要每件分開填，但這一批勾了 ' + count + ' 件。請關掉設定視窗，再按「開始批次登錄」'); }
+      if (!g.amount) {
+        say('<b style="color:#8A5100">清單上沒有 ' + esc(g.code) + ' 分號 ' + esc(g.from) + ' 的金額。</b>' +
+          '請在設定視窗填「預估變賣收入」，再按「確定」，書籤會自動繼續；按「停止」可中止。', false);
+        if (!await waitFor(function () { return S.stop || gone(); }, 600000, 300) || !gone()) { throw fatal('預估變賣收入沒有填，已停止'); }
+        return warn;
+      }
+      await fillSellAmount(dlg, g.amount);
+    }
     buttons(dlg, '確定')[0].click();
-    var closed = await waitFor(function () { return !inp.isConnected || !visible(inp); }, 6000);
+    var closed = await waitFor(gone, 6000);
     if (!closed) {
       var et = tx(arr(dlg.querySelectorAll('.Mui-error,[role=alert]')).map(function (e) { return e.innerText; }).join(' '), 80);
       throw fatal('按了確定，但設定視窗沒有關（' + (et || '可能有欄位沒填好') + '）。請檢查設定視窗');
@@ -513,7 +560,14 @@
     readInputs();
     syncMode();
     if (isLookup(S.batch.text)) { return doParseLookup(); }
-    var pr = parseBatch(S.batch.text), old = {};
+    var sell = isSell(S.batch.dm), pr = parseBatch(S.batch.text, sell), old = {}, noAmt = 0, sum = 0;
+    if (sell) {
+      var amts = sellMap(S.batch.text);
+      pr.groups.forEach(function (g) {
+        g.amount = amts[codeKey(g.code) + '|' + subKey(g.from)] || '';
+        if (g.amount) { sum += +g.amount; } else { noAmt++; }
+      });
+    }
     S.batch.groups.forEach(function (g) { old[gsig(g)] = g; });
     pr.groups.forEach(function (g) {
       var o = old[gsig(g)];
@@ -527,6 +581,8 @@
     if (pr.errs.length) { say('<b>清單有問題：</b><br>' + pr.errs.map(esc).join('<br>'), true); return false; }
     if (!pr.count) { say('還沒有輸入任何一筆。', true); return false; }
     say((pr.kind ? '<b>' + pr.kind + '</b>報廢，' : '') + '共 ' + pr.count + ' 筆，分成 ' + pr.groups.length + ' 批。' +
+      (sell ? '變賣每件分開填，預估變賣收入合計 ' + sum + ' 元。' +
+        (noAmt ? '<b style="color:#8A5100">有 ' + noAmt + ' 件清單上沒有金額，做到時會停下來請你自己填。</b>' : '') : '') +
       '打開減損異動單明細的「新增」視窗後，按「開始批次登錄」。', false);
     return true;
   }
@@ -615,7 +671,7 @@
           var sb = buttons(root, '設定異動資料')[0];
           if (!sb) { throw fatal('找不到「設定異動資料」按鈕'); }
           sb.click();
-          var dw = await fillScrapDialog();
+          var dw = await fillScrapDialog(g, r.targets - r.bad);
           if (dw) { warnN++; }
           /* 暫存成功：這批有勾的列都沒有（看得到、可用的）核取方塊了，或「已建立」增加了這些筆數 */
           var want = r.targets - r.bad;
@@ -723,7 +779,7 @@
     var html = b.groups.length ? '<b>' + (b.kind ? '【' + esc(b.kind) + '】' : '') + '共 ' + n + ' 筆、分成 ' + b.groups.length + ' 批；已處理 ' + d + ' 批</b><br>' : '';
     b.groups.forEach(function (g) {
       html += (icons[g.status || ''] || '⬜') + ' ' + esc(g.code) + ' 分號 ' + esc(g.from) + (g.to !== g.from ? '～' + esc(g.to) : '') +
-        '（' + g.subs.length + ' 筆）' + (g.note ? ' <span style="color:#8A5100">' + esc(g.note) + '</span>' : '') + '<br>';
+        '（' + g.subs.length + ' 筆' + (g.amount ? '，變賣收入 ' + esc(g.amount) + ' 元' : '') + '）' + (g.note ? ' <span style="color:#8A5100">' + esc(g.note) + '</span>' : '') + '<br>';
     });
     if (b.groups.length) { html += '<span style="color:#5A6676">⬜ 待處理 ⏳ 處理中 ✅ 已暫存 ⚠ 部分沒暫存 ⏭ 之前已設定 ❓ 勾不上（請到系統確認）❌ 失敗</span>'; }
     el.innerHTML = html;
@@ -968,7 +1024,7 @@
     R('hint').textContent = lk ? '在物品異動單列表頁，切到「入帳/取消入帳」分頁，按「開始查詢」（不用打開新增視窗）。' :
       '先在這裡貼好清單、填好處理方式，再按明細的「新增」——新增視窗打開後，這裡可能無法打字（可用「從剪貼簿貼上」）。';
     R('foot').textContent = lk ? '只會選編號、填分號、按搜尋讀結果；不會按入帳、查看、新增或任何其他按鈕。' :
-      '會按「設定異動資料」、選處理方式、按確定；下一步、完成由你自己按。';
+      '會按「設定異動資料」、選處理方式（變賣時加填預估變賣收入）、按確定；下一步、完成由你自己按。';
   }
 
   /* ---------- 面板 ---------- */

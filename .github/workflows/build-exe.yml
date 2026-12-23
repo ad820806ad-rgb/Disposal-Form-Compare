@@ -44,13 +44,19 @@ jobs:
       - name: 打包的 exe 能開啟（開 8 秒後自動關閉）
         shell: pwsh
         run: |
+          # 舊版散在程式旁的檔案：開程式後要自動搬進資料夾
+          Set-Content "發佈\報廢需求單比對\人工確認紀錄.json" "{}"
+          Set-Content "發佈\報廢需求單比對\比對結果_20261222_111111.xlsx" "x"
           $p = Start-Process -FilePath "發佈\報廢需求單比對\報廢需求單比對.exe" -ArgumentList "--smoke-exit","8" -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "exe 90 秒內沒有關閉（可能啟動時出錯）" }
           if ($p.ExitCode -ne 0) { throw "exe 結束碼 $($p.ExitCode)" }
-          Write-Host "exe 正常啟動、關閉"
+          foreach ($f in "設定與紀錄\人工確認紀錄.json", "報表\比對結果_20261222_111111.xlsx") {
+            if (-not (Test-Path "發佈\報廢需求單比對\$f")) { throw "舊檔案沒有搬到 $f" }
+          }
+          Write-Host "exe 正常啟動、關閉，舊檔案有搬進資料夾"
           # 試開時產生的設定檔、資料夾不要放進發佈檔
           Remove-Item -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\介面設定.json", "發佈\報廢需求單比對\人工確認紀錄.json", "發佈\報廢需求單比對\錯字對照表.json"
-          foreach ($d in "需求單掃描", "殘值處理清冊", "清冊", "辨識暫存") { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\$d" }
+          foreach ($d in "需求單掃描", "殘值處理清冊", "清冊", "辨識暫存", "報表", "設定與紀錄") { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "發佈\報廢需求單比對\$d" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -112,7 +118,20 @@ jobs:
         run: |
           $cap = Get-WindowsCapability -Online -Name "Language.OCR~~~zh-TW~0.0.1.0"
           if ($cap.State -ne "Installed") { Add-WindowsCapability -Online -Name "Language.OCR~~~zh-TW~0.0.1.0" | Out-Null }
+      - name: 螢幕改成 1920×1080（預設 1024×768 太小）
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: 核心測試（真的辨識）
         env:
           TEST_OCR: real
-        run: python 測試/跑全部測試.py 核心 整套
+          TEST_HANG_SECONDS: "170"
+        run: python 測試/跑全部測試.py 核心 整套 沒讀到編號 一段分號 附頁
+      - uses: actions/upload-artifact@v4  # 新的假需求單：把這裡的辨識結果 zip 放進 測試/假資料/辨識結果
+        if: always()
+        with:
+          name: 真的辨識的結果
+          path: |
+            測試/輸出/測試紀錄.txt
+            測試/輸出/*/辨識暫存/*.zip
+          retention-days: 7

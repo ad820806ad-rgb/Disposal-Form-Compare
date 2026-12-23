@@ -42,7 +42,7 @@ has(rows[1][3], "單價：需求單「8,880」／清冊「8,888」", "第2頁指
 has(rows[1][3], "與 假需求單.pdf 第1頁 的需求單編號重複", "第2頁指出編號重複")
 has(rows[2][3], "不用登錄系統", "第3頁已減損：不用登錄系統")
 text, inc, skip, kind = core.registration_list(rows, register)
-eq(text.split("\n"), ["#PTOOL財產報廢", "123456789 123"], "登錄清單只列沒問題的")
+eq(text.split("\n"), ["#PTOOL財產報廢", "123456789 123", "#變賣收入 123456789 123 89"], "登錄清單只列沒問題的")
 eq(kind, "財產", "清冊類別是財產")
 eq(len(skip), 1, "有問題的第2頁沒列入登錄清單（已減損的第3頁本來就不列）")
 
@@ -58,7 +58,9 @@ rows, det = run()
 eq(rows[2][2], "一致", "更正成 124 後一致")
 eq(rows[2][0].key, "123456789-0000124", "更正後的編號-分號")
 text, inc, skip, kind = core.registration_list(rows, register)
-eq(text.split("\n"), ["#PTOOL財產報廢", "123456789 123-124"], "登錄清單：連續分號合併成範圍")
+eq(text.split("\n"), ["#PTOOL財產報廢", "123456789 123-124", "#變賣收入 123456789 123-124 89"], "登錄清單：連續分號合併成範圍，後面附變賣收入（8,888 的 1/100）")
+eq([core.sell_amount(v) for v in ("12345", "12,350", "8888", "50", "49", "0", "", None, "無")], [123, 124, 89, 1, 0, 0, None, None, None],
+   "變賣收入：單價的 1/100，四捨五入到整數；沒有單價就不寫")
 has(str(skip), "重複，只列一次", "重複的頁只列一次")
 
 section("登錄結果貼回")
@@ -73,13 +75,13 @@ check(ov.is_registered(forms2[0]) and ov.is_registered(forms2[1]), "成功的頁
 text, *_ = core.registration_list(rows, register, ov)
 eq(text.split("\n")[1:], [], "已登錄的不再列入登錄清單")
 
-section("第二輪：殘值處理清冊 ↔ 已登錄（名稱、單價、日期和清冊比，次要）")
+section("第二輪：殘值處理清冊 ↔ 已登錄（只比編號、分號）")
 L = lambda sub, name="AAA", price="8,888": core.LedgerItem("殘值處理清冊.pdf", 1, "A1", "123456789", sub, name, "BBB/CCC", name,
                                                             "101/01/01", "1", price, price)
-m = core.Matcher([L("0000123", name="AAX")], register, ov=ov)
+m = core.Matcher([L("0000123", name="AAX", price="1")], register, ov=ov)
 r0, d0 = m.check(forms2[0])
-eq(r0[2], "需確認", "編號分號對得上、名稱和清冊不同 → 需確認（次要）")
-has(r0[3], "次要：殘值處理清冊和清冊的名稱不同", "說明寫次要")
+eq((r0[2], r0[3]), ("一致", ""), "編號分號對得上就一致；名稱、單價和清冊不同也不管")
+eq([(d[2], d[5]) for d in d0], [("編號", "一致"), ("分號", "一致"), ("名稱", "一致")], "名稱只列出來參考，沒有單價、日期")
 eq([d[2] for d in d0][:2], ["編號", "分號"], "編號、分號排在最前面")
 m = core.Matcher([L("0000555")], register, ov=ov)
 r0, _ = m.check(forms2[0])
@@ -89,6 +91,24 @@ check(not ov.was_checked(forms2[0]), "第一輪沒按過整頁無異常")
 ov.set_page(core.match(forms2, None, ov, register)[0][0], True)
 check(ov.was_checked(forms2[0]), "第一輪按過整頁無異常：第二輪看得出已人工檢查")
 ov.set_page(core.match(forms2, None, ov, register)[0][0], False)
+
+section("查清冊")
+R = core.Register([core.RegisterItem("物品", "x", i, st, {"編號": a, "分號": b}) for i, (a, b, st) in enumerate([
+    ("501030101A", "0000002", "現存"), ("501030101A", "0000010", "現存"), ("501030101A", "0000001", "減損"),
+    ("501030101B", "0000001", "現存"), ("3140101-03", "0000001", "現存"), ("99501030101A", "0000001", "現存")])])
+S = lambda a="", b="": [f"{i.values['編號']}/{int(i.values['分號'])}" for i in R.search(a, b)]
+eq(S("501030101a"), ["501030101A/1", "501030101A/2", "501030101A/10", "99501030101A/1"], "只填編號：完全相同的在前、分號照數字排，大小寫不分")
+eq(S("50103", "1"), ["501030101A/1", "501030101B/1", "99501030101A/1"], "編號打一部分＋分號（前面的 0 不用打）")
+eq(S("", "0000010"), ["501030101A/10"], "只填分號")
+eq(S("501030101A", "1-2"), ["501030101A/1", "501030101A/2", "99501030101A/1"], "分號寫一段")
+eq(S("501030101A-0000002"), ["501030101A/2"], "編號欄直接貼「編號-分號」")
+eq(S("3140101-03"), ["3140101-03/1"], "編號本身有「-」")
+eq((S(), S("777"), S("", "－")), ([], [], []), "沒填、找不到：空的")
+
+section("版本先後（寫入使用說明）")
+import 寫入使用說明 as notes  # noqa: E402
+eq(sorted(["1.5", "1.4a", "1.10", "1.4", "1.4b"], key=notes.vkey), ["1.4", "1.4a", "1.4b", "1.5", "1.10"], "1.4 < 1.4a < 1.4b < 1.5")
+check(notes.changelog("1.4a") and notes.changelog("1.4") and notes.changelog("1.4a") != notes.changelog("1.4"), "更新紀錄分得出 v1.4 和 v1.4a")
 
 section("報表")
 out = w / "第一輪.xlsx"

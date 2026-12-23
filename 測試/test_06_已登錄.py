@@ -15,7 +15,7 @@ def reglist():
 def r1(u):
     u.select(1)
     u.click(app.btn_fixed)
-    eq(reglist(), "#PTOOL財產報廢\n123456789 123", "登錄清單")
+    eq(reglist(), "#PTOOL財產報廢\n123456789 123\n#變賣收入 123456789 123 89", "登錄清單")
 
     section("第一次登錄成功")
     u.paste_results("#PTOOL報廢結果\n123456789\t123\t成功\t")
@@ -42,7 +42,7 @@ def r1(u):
     section("手動標／取消已登錄")
     u.select(0)
     u.click(app.btn_registered)
-    eq(reglist(), "#PTOOL財產報廢\n123456789 123", "取消已登錄後又列入登錄清單")
+    eq(reglist(), "#PTOOL財產報廢\n123456789 123\n#變賣收入 123456789 123 89", "取消已登錄後又列入登錄清單")
     eq(app.btn_registered.cget("text"), "✓ 已登錄", "按鈕")
     u.click(app.btn_notreg)
     u.click(app.btn_registered)

@@ -398,7 +398,7 @@ class Smoke:
         real.key(a, "f")
         self.settle(200)
         self.click(next(w for w in all_widgets(dlg) if isinstance(w, ui.ttk.Button) and w.cget("text") == "確定"))
-        saved = json.loads((core.HERE / ui.LAYOUT_FILE).read_text(encoding="utf-8"))
+        saved = json.loads((core.HERE / core.DATA_DIR / core.LAYOUT_FILE).read_text(encoding="utf-8"))
         self.check(saved.get("keys", {}).get("fixed") == "f", "快捷鍵存進 介面設定.json")
         tgt = next(i for i in sorted(a.results) if a._row_status(i) in (ui.DIFF, ui.CHECK))
         self.goto(tgt)
