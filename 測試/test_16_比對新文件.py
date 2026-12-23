@@ -2,7 +2,7 @@
 上一批的殘值處理清冊移到「已完成」、上一份的標記還在。只用假資料。"""
 from pathlib import Path
 
-from 共用 import FORMS_PDF, HARD_PDF, UI, check, eq, finish, has, section
+from 共用 import FORMS_PDF, HARD_PDF, LEDGER_PDF, UI, check, eq, finish, has, section
 
 u = UI("16_比對新文件")
 app = u.app
@@ -12,8 +12,8 @@ asked = []
 def pick(path):
     def f(**kw):
         asked.append(kw.get("title", ""))
-        return str(path) if path else ""
-    u.ui.filedialog.askopenfilename = f
+        return (str(path),) if path else ()
+    u.ui.filedialog.askopenfilenames = f
 
 
 def r1(u):
@@ -65,7 +65,26 @@ def r3(u):
 def r4(u):
     eq({r[0][0].file for r in app.results.values()}, {FORMS_PDF.name}, "換回第一份")
     check(app.ov.was_checked(app.results[1][0][0]), "之前「整頁無異常」的紀錄還在")
+
+    section("殘值處理清冊是自己選的檔案：只取消選擇，不移動檔案")
+    ledger = u.w / "下載的清冊.pdf"
+    ledger.write_bytes(LEDGER_PDF.read_bytes())
+    pick(ledger)
+    app.btn_open_ledger.invoke()
+    eq(app.var_ledger.get(), str(ledger), "選了一個殘值處理清冊檔案")
+    pick(u.w / "新的一批.pdf")
+    u.click(app.btn_new)
+    u.wait_done(r5)
+
+
+def r5(u):
+    eq(app.var_ledger.get(), "", "取消選擇，第 4 步再選新的")
+    check(ledger_exists(), "檔案還在原來的地方")
     u.close()
+
+
+def ledger_exists():
+    return (u.w / "下載的清冊.pdf").exists()
 
 
 u.run(lambda u: u.start(True, r1))

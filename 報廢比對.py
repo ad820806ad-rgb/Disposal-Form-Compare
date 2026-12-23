@@ -1237,7 +1237,7 @@ class Matcher:
         return self._check_ledger(f, details)
 
     def _check_ledger(self, f: FormResult, details: list):
-        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」都在殘值處理清冊上（編號、分號），
+        """第二輪：不再比需求單上寫的內容，只確認「已登錄的品項」和殘值處理清冊上的品項一致（編號、分號），
         避免登錄系統時打錯或漏掉。殘值處理清冊和清冊都是同一個財產系統匯出的，內容不用再互相比對。
         殘值處理清冊上有、但沒有任何已登錄頁對到的，會列在「殘值處理清冊未對應」。"""
         by_key, seen = self.by_key, self.seen
@@ -1567,6 +1567,7 @@ class Overrides:
         self.notreg, self.keys, self.registered = {}, {}, {}
         self.docs = {}  # 已減損頁查到的當時單號（無法登錄的存在 notreg 裡）
         self.attach = {}  # 人工設為附頁（on=True）或不是附頁（on=False）；沒紀錄的照自動判斷
+        self.fixed_fields = {}  # 單一欄位「已修改」（紙本這一格改好了）；識別碼和欄位無異常一樣（field_sig）
         if path and path.exists():
             try:
                 d = json.loads(path.read_text("utf-8"))
@@ -1576,6 +1577,7 @@ class Overrides:
                 self.registered = d.get("registered", {})
                 self.docs = d.get("docs", {})
                 self.attach = d.get("attach", {})
+                self.fixed_fields = d.get("fixed_fields", {})
             except (ValueError, OSError):
                 pass
 
@@ -1688,6 +1690,24 @@ class Overrides:
     def set_fixed(self, f, on: bool):
         self._set(self.fixed, self.excl_sig(f), on)
 
+    # 單一欄位已修改：一頁有好幾格錯時，一格一格標（整頁的「已修改」見上面）
+    def has_fixed_field(self, d):
+        return self.field_sig(d) in self.fixed_fields
+
+    def set_fixed_field(self, d, on: bool):
+        self._set(self.fixed_fields, self.field_sig(d), on)
+
+    def has_fixed_fields(self, f):
+        prefix = f"{f.file}|{f.page}|"
+        return any(k.startswith(prefix) for k in self.fixed_fields)
+
+    def clear_fixed_fields(self, f):
+        """取消這一頁所有欄位的已修改（取消整頁已修改時一起取消）。"""
+        prefix = f"{f.file}|{f.page}|"
+        for k in [k for k in self.fixed_fields if k.startswith(prefix)]:
+            del self.fixed_fields[k]
+        self.save()
+
     # 附頁：自動判斷（looks_attach），使用者可以改（設為附頁／不是附頁）
     def attach_flag(self, f):
         v = self.attach.get(self.excl_sig(f))
@@ -1771,7 +1791,7 @@ class Overrides:
             self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
                                              "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys,
                                              "registered": self.registered, "docs": self.docs,
-                                             "attach": self.attach},
+                                             "attach": self.attach, "fixed_fields": self.fixed_fields},
                                             ensure_ascii=False, indent=1), "utf-8")
 
 
@@ -1781,11 +1801,15 @@ def effective(row, det, ov: Overrides | None):
         return row, det
     f, item, res, note = row
     page_ok = res != OK and ov.has_page(row)
-    new_det, confirmed = [], []
+    new_det, confirmed, fixed = [], [], []
     worst = OK if page_ok else f.base
     for d in det:
         r, why = d[5], d[6]
-        if r != OK and (page_ok or ov.has_field(d)):
+        if r != OK and ov.has_fixed_field(d):  # 這一格紙本改好了（比整頁無異常優先）
+            why = f"原判定：{r}，紙本已修改"
+            r = FIXED
+            fixed.append(d[2])
+        elif r != OK and (page_ok or ov.has_field(d)):
             why = f"原判定：{r}，已人工確認無誤"
             r = CONFIRMED
             confirmed.append(d[2])
@@ -1793,14 +1817,18 @@ def effective(row, det, ov: Overrides | None):
         worst = max(worst, r, key=RANK.get)
     if not det:  # 找不到編號、讀不到表格等，只能整頁確認
         worst = CONFIRMED if page_ok else res
-    elif worst == OK and (confirmed or page_ok):
-        worst = CONFIRMED
+    elif worst in (OK, CONFIRMED, FIXED) and (confirmed or fixed or page_ok):
+        worst = FIXED if fixed else CONFIRMED  # 有一格是改過的，整頁就是已修改
     if page_ok:
         note = f"【整頁已人工確認無誤】{note}"
-    elif confirmed:  # 拿掉已確認欄位的那段說明，另外註明
-        parts = [p for p in note.split("；") if p and not any(p.startswith(c + "：") for c in confirmed)]
-        parts.append(f"已人工確認：{'、'.join(confirmed)}")
+    elif confirmed or fixed:  # 拿掉已處理欄位的那段說明，另外註明
+        done = confirmed + fixed
+        parts = [p for p in note.split("；") if p and not any(p.startswith(c + "：") for c in done)]
+        if confirmed:
+            parts.append(f"已人工確認：{'、'.join(confirmed)}")
         note = "；".join(parts)
+    if fixed:
+        note = f"【已修改：{'、'.join(fixed)}】{note}"
     # 已修改：紙本已改好，整頁視為完成（保留原判定，欄位明細不變）
     if worst in (DIFF, CHECK) and ov.is_fixed(f):
         note = f"【已修改，原判定：{worst}】{note}"
@@ -1867,7 +1895,7 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
     """第一輪檢查後，可以登錄系統的編號、分號清單（書籤「紙本批次登錄」的格式：一行「編號 分號」，分號可寫範圍）。
     後面附每一件的變賣金額（一行「#變賣收入 編號 分號 金額」），處理方式選「變賣」時書籤用它填「預估變賣收入」。
     rows 要是套用人工確認後的結果。已登錄過的（ov 有紀錄）不列入。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
-    seen, by_id, included, skipped, kinds = {}, {}, [], [], Counter()
+    seen, by_id, included, skipped, kinds, ready = {}, {}, [], [], Counter(), []
     sells = {}  # (編號, 變賣金額) → 分號
     for row in rows:
         f, _item, res, _note = row
@@ -1888,14 +1916,23 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
             skipped.append((row, f"和 {seen[k]} 重複，只列一次"))
             continue
         seen[k] = f"{f.file} {page_text(f)}"
-        by_id.setdefault(k[0], []).append(k[1])
-        included.append(row)
+        ready.append((row, k, reg))
         if reg is not None:
             kinds[reg.kind] += 1
-            amount = sell_amount(register_value("單價", reg))
-            if amount is not None:
-                sells.setdefault((k[0], amount), []).append(k[1])
+    # 書籤一次只能登錄一種（財產、物品是不同頁面）：清冊選了好幾種時，先列數量多的那種，
+    # 另一種列在「沒列入」；登錄完、貼回結果後（變成已登錄）再複製一次，就只剩另一種
     kind = kinds.most_common(1)[0][0] if kinds else ""
+    for row, k, reg in ready:
+        kd = reg.kind if reg is not None else ""
+        if kd and kd != kind:
+            skipped.append((row, f"這是{kd}，這次的清單是{kind}（書籤一次只能登錄一種）："
+                                 f"{kind}登錄完、貼回登錄結果後，再按一次「複製登錄清單」"))
+            continue
+        by_id.setdefault(k[0], []).append(k[1])
+        included.append(row)
+        amount = sell_amount(register_value("單價", reg)) if reg is not None else None
+        if amount is not None:
+            sells.setdefault((k[0], amount), []).append(k[1])
     lines = [f"#PTOOL{kind}報廢"] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]
     lines += [f"{SELL_HEADER} {i} {_ranges(subs)} {amount}" for (i, amount), subs in sorted(sells.items())]
     return "\n".join(lines), included, skipped, kind
@@ -2191,7 +2228,7 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     summary += [
         ("清冊品項數", len(register) if register is not None else "（未提供清冊，入帳日期未比對）", None),
         ("", "", None),
-        ("說明", "「不一致」：已登錄的品項不在殘值處理清冊上（編號、分號對不到）。"
+        ("說明", "「不一致」：已登錄的品項不在殘值處理清冊上（編號、分號對不到）。殘值處理清冊上有、但沒有已登錄的頁對到的，列在「殘值處理清冊未對應」。"
          if not first_round else "「不一致」：需求單和清冊的數字、日期、編號或文字不同，或清冊上已不是現存。", None),
         ("", "「需確認」：辨識不確定或差異很小，請看「欄位明細」中的掃描圖判斷。", None),
         ("", "「已確認無誤」：程式判定有問題，但已由人工檢查標記為無異常（說明欄保留原判定）。", None),

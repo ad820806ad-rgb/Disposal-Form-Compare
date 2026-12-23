@@ -17,7 +17,6 @@ same = other / FORMS_PDF.name  # 和資料夾裡的同名
 shutil.copy(FORMS_PDF, same)
 (other / "壞掉.pdf").write_bytes(b"not a pdf")
 answer = {}
-ui.filedialog.askopenfilename = lambda *a, **k: str(answer.pop("one", ""))
 ui.filedialog.askopenfilenames = lambda *a, **k: tuple(map(str, answer.pop("many", ())))
 
 
@@ -122,7 +121,7 @@ def s2(u):
     section("比對新文件：新的那份單獨勾，舊的留在清單")
     new = u.w / "新的一批.pdf"
     shutil.copy(HARD_PDF, new)
-    answer["one"] = new
+    answer["many"] = [new]
     u.click(app.btn_new)
     u.wait_done(s3)
 

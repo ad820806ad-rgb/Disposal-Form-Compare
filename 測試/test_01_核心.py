@@ -81,8 +81,8 @@ L = lambda sub, name="AAA", price="8,888": core.LedgerItem("殘值處理清冊.p
 m = core.Matcher([L("0000123", name="AAX", price="1")], register, ov=ov)
 r0, d0 = m.check(forms2[0])
 eq((r0[2], r0[3]), ("一致", ""), "編號分號對得上就一致；名稱、單價和清冊不同也不管")
-eq([(d[2], d[5]) for d in d0], [("編號", "一致"), ("分號", "一致"), ("名稱", "一致")], "名稱只列出來參考，沒有單價、日期")
-eq([d[2] for d in d0][:2], ["編號", "分號"], "編號、分號排在最前面")
+eq([d[2] for d in d0], ["編號", "分號", "名稱"], "欄位明細：編號、分號排最前面，加上殘值處理清冊的名稱（參考），沒有單價、日期")
+eq((d0[2][4], d0[2][5]), ("AAX", "一致"), "名稱只是參考，不比對")
 m = core.Matcher([L("0000555")], register, ov=ov)
 r0, _ = m.check(forms2[0])
 eq(r0[2], "不一致", "已登錄的品項不在殘值處理清冊上 → 不一致")
@@ -178,5 +178,17 @@ section(".xls 物品清冊和 .xlsx 財產清冊")
 reg = core.load_register(sorted((D / "清冊_xls與xlsx").iterdir()))
 check(reg.lookup("123456789", "0000999") is not None, ".xls 物品清冊讀得到（分號前面的 0 不影響）")
 check(reg.lookup("123456789", "123") is not None, ".xlsx 財產清冊讀得到")
+
+section("財產、物品清冊一起選：登錄清單一次只列一種")
+mixed = [(forms2[0], None, "一致", ""), (forms2[2], None, "一致", "")]  # 123 是財產、999 是物品
+ov2 = core.Overrides(w / "混合清冊_人工確認紀錄.json")
+text, inc, skip, kind = core.registration_list(mixed, reg, ov2)
+eq((text.split("\n"), kind), (["#PTOOL財產報廢", "123456789 123", "#變賣收入 123456789 123 89"], "財產"), "先列一種（一樣多時列先出現的財產）")
+eq(len(skip), 1, "物品的那一頁沒列入")
+has(skip[0][1], "這是物品，這次的清單是財產", "說明為什麼沒列入")
+has(skip[0][1], "再按一次「複製登錄清單」", "說明怎麼登錄另一種")
+core.apply_reg_results(forms2, [("123456789", "123", False, "")], ov2)  # 財產登錄完、貼回結果
+text, inc, skip, kind = core.registration_list(mixed, reg, ov2)
+eq((text.split("\n"), kind), (["#PTOOL物品報廢", "123456789 999", "#變賣收入 123456789 999 89"], "物品"), "再複製一次就是物品")
 
 finish()
