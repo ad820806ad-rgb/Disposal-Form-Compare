@@ -86,7 +86,7 @@ STEPS = [
 SUBSTEPS = [
     ["選需求單掃描 PDF、清冊 Excel（起步卡或點檔名換）",
      "按「開始檢查」，等辨識、比對完",
-     "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」；讀不到表格的按「手動填寫」",
+     "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」；沒讀到編號的按「手動填寫編號／分號」",
      "系統登錄不了（之前報廢過）的按「無法登錄」"],
     ["按「複製登錄清單」",
      "到「物品帳務異動登錄」建好減損異動單，點書籤按「從剪貼簿貼上」，選處理方式",
@@ -115,7 +115,7 @@ ACTIONS = {
     "next": ("下一筆未處理", "s"),
     "fixed": ("已修改（紙本已改好）", "a"),
     "page_ok": ("整頁無異常", "d"),
-    "correct": ("更正編號／分號（讀不到表格的頁：手動填寫）", "e"),
+    "correct": ("更正編號／分號（沒讀到的頁：手動填寫）", "e"),
     "notreg": ("無法登錄", "n"),
 }
 # 在預覽圖上按住拖移：方向 → 動作
@@ -1348,7 +1348,7 @@ class App(tk.Tk):
             Tooltip(self.rv_btns[key], {
                 "fixed": "需求單確實填錯，紙本已經改好",
                 "ok": "程式讀錯或判斷錯了，這頁其實沒問題",
-                "correct": "編號或分號讀錯、寫錯：改成正確的，馬上重新比對。\n這頁讀不到需求單表格時：看著掃描圖把內容填進去，一樣會比對",
+                "correct": "編號或分號讀錯、寫錯：改成正確的，馬上重新比對。\n這頁讀不到編號時：照紙本自己填，一樣會比對",
                 "notreg": "財產系統登錄不了（多半之前報廢過）：不列入比對",
             }[key])
         # 審核模式的快速鍵（只在主視窗；對話框、搜尋框裡不會觸發）
@@ -3102,61 +3102,9 @@ class App(tk.Tk):
         self._rematch()
 
     @staticmethod
-    def _by_hand(f):
-        """這頁讀不到需求單表格（或已經手動填寫過）：不是更正編號，而是手動填寫整張。"""
-        return not f.ok or f.manual
-
-    def _correct_text(self, f):
-        return "手動填寫" if self._by_hand(f) else "更正編號／分號"
-
-    def _fill_form(self, f):
-        """讀不到需求單表格的頁：看著掃描圖（或紙本）把需求單內容填進去，照常和清冊比對。"""
-        side = self.review_panel if self._in_review else self.left_card  # 蓋在這一塊上面，不擋住掃描圖
-        dlg = self._dialog("手動填寫需求單", at=side)
-        dlg.resizable(False, False)
-        frm = ttk.Frame(dlg, padding=16)
-        frm.pack()
-        ttk.Label(frm, text=f"{f.file} 第{f.page}頁", font=(UI_FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(frm, text="程式讀不到這頁的表格，請照需求單填。編號、分號一定要填。", style="Sub.TLabel").grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        vars_ = {}
-        for r, k in enumerate(core.FORM_FIELDS, 2):
-            ttk.Label(frm, text=k + (" *" if k in ("編號", "分號") else "")).grid(row=r, column=0, sticky="w", pady=3)
-            v = tk.StringVar(value=f.values.get(k, ""))
-            e = ttk.Entry(frm, textvariable=v, width=28, font=("Consolas", 11))
-            e.grid(row=r, column=1, sticky="ew", padx=(8, 0), pady=3)
-            vars_[k] = (v, e)
-        ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
-            "日期填 108/03/15 或 1080315 都可以。\n沒填的欄位，清冊上有資料時會標「需確認」。\n"
-            "滑鼠滾輪捲動掃描圖，Ctrl+滾輪放大。\nTab 換下一格，Enter 確定。")).grid(
-            row=20, column=0, columnspan=2, sticky="w", pady=(8, 0))
-
-        def done(vals):
-            self.ov.set_correction(f, vals)
-            dlg.destroy()
-            self._rematch()
-
-        def ok(_e=None):
-            vals = {k: v.get() for k, (v, _e2) in vars_.items()}
-            for k in ("編號", "分號"):
-                if not core.norm_code(vals[k]):
-                    messagebox.showwarning("編號不完整", "編號和分號都要填。", parent=dlg)
-                    vars_[k][1].focus_set()
-                    return
-            done(vals)
-
-        b = ttk.Frame(frm)
-        b.grid(row=21, column=0, columnspan=2, sticky="e", pady=(12, 0))
-        if f.manual:
-            ttk.Button(b, text="清除手動填寫", command=lambda: done(None)).pack(side="left")
-        ttk.Button(b, text="取消", command=dlg.destroy).pack(side="left", padx=4)
-        ttk.Button(b, text="確定", style="Accent.TButton", command=ok).pack(side="left")
-        dlg.bind("<Return>", ok)
-        # 視窗開著時滾輪還是捲掃描圖（看著圖填）
-        dlg.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-e.delta // 120 * 3, "units"))
-        dlg.bind("<Control-MouseWheel>", self._on_zoom_wheel)
-        vars_["編號"][1].focus_set()
-        vars_["編號"][1].select_range(0, "end")
+    def _correct_text(f):
+        """讀不到編號或分號的頁（或已經自己填過）：按鈕寫「手動填寫」，比較找得到。"""
+        return "手動填寫編號／分號" if not f.ok or f.manual else "更正編號／分號"
 
     def correct_key(self):
         if not self._can_rematch("更正"):
@@ -3165,8 +3113,9 @@ class App(tk.Tk):
             messagebox.showinfo("一次一頁", "更正編號／分號一次只能改一頁，請在清單只選一頁。")
             return
         f = self.results[self.shown][0][0]
-        if self._by_hand(f):
-            return self._fill_form(f)
+        if not f.ok:
+            messagebox.showinfo("無法更正", "這一頁沒有讀到需求單表格。")
+            return
         orig = {k: (f.orig[k][0] if k in f.orig else f.values.get(k, "")) for k in ("編號", "分號")}
         dlg = self._dialog("更正編號／分號")
         dlg.resizable(False, False)
@@ -3450,8 +3399,8 @@ class App(tk.Tk):
                                    else self._t("⊘ 抽除此頁", "⊘ 抽除") if n <= 1 else "⊘ 抽除", state=st["excl"][0])
         self.btn_notreg.configure(text=self._t("↺ 取消無法登錄", "↺ 取消") if st["notreg"][1] else "✖ 無法登錄",
                                   state=st["notreg"][0])
-        by_hand = has and self._by_hand(row[0])
-        self.btn_correct.configure(text="✎ 手動填寫" if by_hand else self._t("✎ 更正編號／分號", "✎ 更正"), state=st["correct"])
+        text = self._correct_text(row[0]) if has else "更正編號／分號"
+        self.btn_correct.configure(text="✎ " + self._t(text, text[:-5]), state=st["correct"])
         self.btn_registered.configure(text=self._t("↺ 取消已登錄", "↺ 取消") if st["reg"][1] else "✓ 已登錄",
                                       state=st["reg"][0])
         self.btn_fixed.configure(text=self._t("☐ 取消已修改", "☐ 取消") if st["fixed"][1] else "☑ 已修改",
