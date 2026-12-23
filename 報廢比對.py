@@ -1498,6 +1498,7 @@ class Overrides:
         self.notreg, self.keys, self.registered = {}, {}, {}
         self.docs = {}  # 已減損頁查到的當時單號（無法登錄的存在 notreg 裡）
         self.attach = {}  # 人工設為附頁（on=True）或不是附頁（on=False）；沒紀錄的照自動判斷
+        self.fixed_fields = {}  # 單一欄位「已修改」（紙本這一格改好了）；識別碼和欄位無異常一樣（field_sig）
         if path and path.exists():
             try:
                 d = json.loads(path.read_text("utf-8"))
@@ -1507,6 +1508,7 @@ class Overrides:
                 self.registered = d.get("registered", {})
                 self.docs = d.get("docs", {})
                 self.attach = d.get("attach", {})
+                self.fixed_fields = d.get("fixed_fields", {})
             except (ValueError, OSError):
                 pass
 
@@ -1619,6 +1621,24 @@ class Overrides:
     def set_fixed(self, f, on: bool):
         self._set(self.fixed, self.excl_sig(f), on)
 
+    # 單一欄位已修改：一頁有好幾格錯時，一格一格標（整頁的「已修改」見上面）
+    def has_fixed_field(self, d):
+        return self.field_sig(d) in self.fixed_fields
+
+    def set_fixed_field(self, d, on: bool):
+        self._set(self.fixed_fields, self.field_sig(d), on)
+
+    def has_fixed_fields(self, f):
+        prefix = f"{f.file}|{f.page}|"
+        return any(k.startswith(prefix) for k in self.fixed_fields)
+
+    def clear_fixed_fields(self, f):
+        """取消這一頁所有欄位的已修改（取消整頁已修改時一起取消）。"""
+        prefix = f"{f.file}|{f.page}|"
+        for k in [k for k in self.fixed_fields if k.startswith(prefix)]:
+            del self.fixed_fields[k]
+        self.save()
+
     # 附頁：自動判斷（looks_attach），使用者可以改（設為附頁／不是附頁）
     def attach_flag(self, f):
         v = self.attach.get(self.excl_sig(f))
@@ -1702,7 +1722,7 @@ class Overrides:
             self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
                                              "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys,
                                              "registered": self.registered, "docs": self.docs,
-                                             "attach": self.attach},
+                                             "attach": self.attach, "fixed_fields": self.fixed_fields},
                                             ensure_ascii=False, indent=1), "utf-8")
 
 
@@ -1712,11 +1732,15 @@ def effective(row, det, ov: Overrides | None):
         return row, det
     f, item, res, note = row
     page_ok = res != OK and ov.has_page(row)
-    new_det, confirmed = [], []
+    new_det, confirmed, fixed = [], [], []
     worst = OK if page_ok else f.base
     for d in det:
         r, why = d[5], d[6]
-        if r != OK and (page_ok or ov.has_field(d)):
+        if r != OK and ov.has_fixed_field(d):  # 這一格紙本改好了（比整頁無異常優先）
+            why = f"原判定：{r}，紙本已修改"
+            r = FIXED
+            fixed.append(d[2])
+        elif r != OK and (page_ok or ov.has_field(d)):
             why = f"原判定：{r}，已人工確認無誤"
             r = CONFIRMED
             confirmed.append(d[2])
@@ -1724,14 +1748,18 @@ def effective(row, det, ov: Overrides | None):
         worst = max(worst, r, key=RANK.get)
     if not det:  # 找不到編號、讀不到表格等，只能整頁確認
         worst = CONFIRMED if page_ok else res
-    elif worst == OK and (confirmed or page_ok):
-        worst = CONFIRMED
+    elif worst in (OK, CONFIRMED, FIXED) and (confirmed or fixed or page_ok):
+        worst = FIXED if fixed else CONFIRMED  # 有一格是改過的，整頁就是已修改
     if page_ok:
         note = f"【整頁已人工確認無誤】{note}"
-    elif confirmed:  # 拿掉已確認欄位的那段說明，另外註明
-        parts = [p for p in note.split("；") if p and not any(p.startswith(c + "：") for c in confirmed)]
-        parts.append(f"已人工確認：{'、'.join(confirmed)}")
+    elif confirmed or fixed:  # 拿掉已處理欄位的那段說明，另外註明
+        done = confirmed + fixed
+        parts = [p for p in note.split("；") if p and not any(p.startswith(c + "：") for c in done)]
+        if confirmed:
+            parts.append(f"已人工確認：{'、'.join(confirmed)}")
         note = "；".join(parts)
+    if fixed:
+        note = f"【已修改：{'、'.join(fixed)}】{note}"
     # 已修改：紙本已改好，整頁視為完成（保留原判定，欄位明細不變）
     if worst in (DIFF, CHECK) and ov.is_fixed(f):
         note = f"【已修改，原判定：{worst}】{note}"
