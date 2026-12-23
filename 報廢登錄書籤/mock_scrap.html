@@ -84,7 +84,7 @@ th{background:#eee}.box{border:1px solid #999;padding:8px;margin:8px 0}.row{disp
   <div id="setErr" class="Mui-error" style="color:#c92a2a"></div>
 </div>
 
-<!-- &scrap=1：報廢（減損）的設定視窗「輸入批次異動設定」（依偵察結果）：一個「*處理方式」下拉、顯示異動類別／減損原因、唯讀的預估變賣收入 -->
+<!-- &scrap=1：報廢（減損）的設定視窗「輸入批次異動設定」（依偵察結果）：一個「*處理方式」下拉、顯示異動類別／減損原因、預估變賣收入選了變賣才能打字（使用者 2026-12-23 確認） -->
 <div id="scrapDlg" role="dialog" style="display:none">
   <div class="row"><b>輸入批次異動設定</b> <button type="button" aria-label="close" onclick="closeScrap()">×</button></div>
   <div class="row"><span>異動類別</span> <span>減損</span> <span>減損原因</span> <span>報廢</span></div>
@@ -319,14 +319,27 @@ function syncSame() {
 }
 var SCRAP = true;
 SOPTS.ways = ['01 銷毀', '02 變賣', '03 廢棄', '04 移撥'];
+/* 預估變賣收入：像 React 受控欄位，系統記的是 amtState；處理方式選了變賣 0.3 秒後才能打字，換成別的就清空、唯讀 */
+var amtState = '';
+(function () {
+  var a = document.querySelector('[name="master.sellAmount"]');
+  a.addEventListener('input', function () { if (a.readOnly) { a.value = amtState; } else { amtState = a.value; } });
+  setInterval(function () {
+    var sell = /變賣/.test(scrapCombo().getAttribute('data-sel') || '');
+    if (sell && a.readOnly) { a._n = (a._n || 0) + 1; if (a._n > 3) { a.readOnly = false; a._n = 0; } }
+    if (!sell && !a.readOnly) { a.readOnly = true; amtState = a.value = ''; }
+  }, 100);
+})();
 function scrapCombo() { return document.querySelector('#scrapDlg input[role=combobox]'); }
 function closeScrap() { document.getElementById('scrapDlg').style.display = 'none'; document.querySelectorAll('.lbx').forEach(function (l) { l.remove(); }); }
 function okScrap() {
   var c = scrapCombo();
   if (!c.value || c.value !== c.getAttribute('data-sel')) { document.getElementById('scrapErr').textContent = '請選擇處理方式'; return; }
+  var amt = document.querySelector('[name="master.sellAmount"]');
+  if (/變賣/.test(c.value) && !/^\d+$/.test(amtState)) { document.getElementById('scrapErr').textContent = '請填預估變賣收入'; return; }
   var ids = Object.keys(checked).filter(function (k) { return checked[k]; });
   ids.forEach(function (i) { saved[i] = { u: '', k: '', l: c.value }; });
-  window.__sets.push({ rows: ids.map(function (i) { return DATA[i][0] + '/' + DATA[i][1]; }), u: '處理方式', k: c.value, l: '' });
+  window.__sets.push({ rows: ids.map(function (i) { return DATA[i][0] + '/' + DATA[i][1]; }), u: '處理方式', k: c.value, l: '', amt: amt.readOnly ? '' : amtState });
   madeN += ids.length;
   document.getElementById('made').textContent = '已建立 ' + madeN + ' 筆異動明細';
   checked = {}; closeScrap(); go(page);
@@ -335,6 +348,7 @@ function openSet() {
   if (!Object.keys(checked).some(function (k) { return checked[k]; })) { alert('請先勾選'); return; }
   if (SCRAP) {
     var sc = scrapCombo(); sc.value = ''; sc.removeAttribute('data-sel');
+    var am = document.querySelector('[name="master.sellAmount"]'); am.readOnly = true; am.value = amtState = '';
     document.getElementById('scrapErr').textContent = '';
     setTimeout(function () { document.getElementById('scrapDlg').style.display = ''; }, 150);
     return;
@@ -487,11 +501,12 @@ function panel() { return document.getElementById('pscrap-panel'); }
 function msg() { return panel().querySelector('[data-r="msg"]').innerText; }
 function bsnap(label) {
   out.push('== ' + label + '  已建立=' + madeN + '  設定次數=' + window.__sets.length,
-    window.__sets.map(function (s) { return '  設定：' + s.rows.join(',') + ' → ' + s.k; }).join('\n'),
+    window.__sets.map(function (s) { return '  設定：' + s.rows.join(',') + ' → ' + s.k + (s.amt ? ' 變賣收入=' + s.amt : ''); }).join('\n'),
     'MSG: ' + msg(), 'BLIST: ' + panel().querySelector('[data-r="blist"]').innerText);
 }
 /* &autotest=1：貼上清單 → 沒填處理方式應提示 → 填處理方式 → 開始 → 再跑一次（不應重做）→ 複製結果。
-   &dm=…：處理方式（預設「銷毀」）；&manual=1：處理方式「報廢品」找不到，模擬使用者手動選「02 變賣」，後面的批次應直接用它；
+   &dm=…：處理方式（預設「銷毀」）；&manual=1：處理方式「報廢品」找不到，模擬使用者手動選「03 廢棄」，後面的批次應直接用它；
+   &manual=sell：手動改選「02 變賣」，第一批有好幾件，應停下來請使用者重新開始（只跑一次）；
    &wrongkind=1：清單類別和頁面不同（應停下來） */
 /* 書籤的清單框改了（＝貼上）：書籤會自動檢查清單（已經沒有「檢查清單」按鈕） */
 function edited(p) { p.querySelector('[data-r="bin"]').dispatchEvent(new Event('change', { bubbles: true })); }
@@ -510,18 +525,30 @@ if (Q.get('autotest') === '1') {
   var STEXT = Q.get('btext') || ['#PTOOL' + lk + '報廢', '3140101-03 1-3,5', '3140101-03 999', '9999999-99 1', '3140101-03 50', '5010105-01 123'].join('\n');
   if (goods) { STEXT = GMAP(STEXT); }
   var DM = Q.get('dm') || '銷毀', manualSeen = 0;
-  if (Q.get('manual') === '1') {
+  var MANUAL = { '1': '廢棄', sell: '變賣' }[Q.get('manual')];
+  if (MANUAL) {
     DM = '報廢品';
     (function watch() {
       var p = panel();
       if (p && /請手動選擇處理方式/.test(msg())) {
         manualSeen++;
-        out.push('（看到提示：' + msg().slice(0, 30) + '…，模擬使用者手動選「02 變賣」）');
+        out.push('（看到提示：' + msg().slice(0, 30) + '…，模擬使用者手動選「' + MANUAL + '」）');
         var c = scrapCombo();
         c.nextElementSibling.click();
-        Array.prototype.filter.call(document.querySelectorAll('#lb9 [role=option]'), function (li) { return /變賣/.test(li.textContent); })[0].click();
+        Array.prototype.filter.call(document.querySelectorAll('#lb9 [role=option]'), function (li) { return li.textContent.indexOf(MANUAL) >= 0; })[0].click();
       }
       if (!window.__done) { setTimeout(watch, 300); }
+    })();
+  }
+  /* &typeamt=77：清單上沒有金額的那件，模擬使用者在設定視窗自己填 77、按確定 */
+  if (Q.get('typeamt')) {
+    (function watchAmt() {
+      var p = panel(), a = document.querySelector('[name="master.sellAmount"]');
+      if (p && /清單上沒有 .* 的金額/.test(msg()) && !a.readOnly && document.getElementById('scrapDlg').style.display !== 'none') {
+        out.push('（看到提示：' + msg().slice(0, 40) + '，模擬使用者自己填）');
+        a.value = Q.get('typeamt'); a.dispatchEvent(new Event('input', { bubbles: true })); okScrap();
+      }
+      if (!window.__done) { setTimeout(watchAmt, 300); }
     })();
   }
   runBookmarklet().onload = function () {
@@ -534,11 +561,13 @@ if (Q.get('autotest') === '1') {
     out.push('收合鈕：' + seq.join('→') + '  字重=' + getComputedStyle(mb).fontWeight + ' 字級=' + getComputedStyle(mb).fontSize);
     out.push('沒填處理方式：MSG: ' + msg());
     setSel(p.querySelector('[data-r="dm"]'), DM);
+    out.push('填處理方式後：MSG: ' + msg());
     var tRun = Date.now();
     p.querySelector('[data-a="brun"]').click();
     whenIdle(function () {
       out.push('第一次用時（測試頁量的）: ' + ((Date.now() - tRun) / 1000).toFixed(1) + ' 秒');
       bsnap('第一次');
+      if (Q.get('manual') === 'sell') { window.__done = 1; finish(); return; }
       p.querySelector('[data-a="brun"]').click();
       whenIdle(function () {
         bsnap('第二次（不應重做）');

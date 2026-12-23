@@ -26,6 +26,7 @@ import unicodedata
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import cv2
@@ -1851,10 +1852,23 @@ def _ranges(subs):
     return ",".join(out)
 
 
+SELL_HEADER = "#變賣收入"  # 登錄清單後面附的金額：# 開頭，舊版書籤會當成說明跳過
+
+
+def sell_amount(price) -> int | None:
+    """處理方式是「變賣」時要填的「預估變賣收入」：清冊單價的 1/100，四捨五入到整數。沒有單價回傳 None。"""
+    v = parse_number(price)
+    if v is None or v < 0:
+        return None
+    return int((Decimal(str(v)) / 100).quantize(Decimal(1), ROUND_HALF_UP))
+
+
 def registration_list(rows, register: "Register | None", ov: "Overrides | None" = None):
     """第一輪檢查後，可以登錄系統的編號、分號清單（書籤「紙本批次登錄」的格式：一行「編號 分號」，分號可寫範圍）。
+    後面附每一件的變賣金額（一行「#變賣收入 編號 分號 金額」），處理方式選「變賣」時書籤用它填「預估變賣收入」。
     rows 要是套用人工確認後的結果。已登錄過的（ov 有紀錄）不列入。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
     seen, by_id, included, skipped, kinds = {}, {}, [], [], Counter()
+    sells = {}  # (編號, 變賣金額) → 分號
     for row in rows:
         f, _item, res, _note = row
         if res in SKIPPED:
@@ -1878,8 +1892,12 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
         included.append(row)
         if reg is not None:
             kinds[reg.kind] += 1
+            amount = sell_amount(register_value("單價", reg))
+            if amount is not None:
+                sells.setdefault((k[0], amount), []).append(k[1])
     kind = kinds.most_common(1)[0][0] if kinds else ""
     lines = [f"#PTOOL{kind}報廢"] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]
+    lines += [f"{SELL_HEADER} {i} {_ranges(subs)} {amount}" for (i, amount), subs in sorted(sells.items())]
     return "\n".join(lines), included, skipped, kind
 
 

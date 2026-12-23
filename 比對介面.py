@@ -34,7 +34,7 @@ import 標籤 as labels
 import 排序引導 as sorter
 import 列印 as printing
 
-VERSION = "1.4a"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.5"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED, ATTACH = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED, core.ATTACH)
@@ -438,6 +438,47 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
 
 
 # ---------------------------------------------------------------- 畫面
+
+
+def gesture_layouts(dirs, w, h, gap=4):
+    """拖移選項排成一組的幾種排法，由好到差：十字（上／左右／下）、兩排（預覽很矮時）、一直行（預覽很窄時）。
+    每種是 ({方向: (x, y)}, 整組寬, 整組高)，每個選項都是 w×h。"""
+    def grid(rows):
+        rows = [r for r in ([k for k in r if k in dirs] for r in rows) if r]
+        total = max(len(r) for r in rows) * (w + gap) - gap
+        cells = {}
+        for i, r in enumerate(rows):
+            x0 = (total - len(r) * (w + gap) + gap) / 2
+            cells.update({k: (x0 + j * (w + gap), i * (h + gap)) for j, k in enumerate(r)})
+        return cells, total, len(rows) * (h + gap) - gap
+    return [grid(r) for r in ((("up",), ("left", "right"), ("down",)), (("up", "down"), ("left", "right")),
+                              (("up",), ("left",), ("right",), ("down",)))]
+
+
+def place_beside(avoid, at, sizes, view, gap=14):
+    """把一組東西放在 avoid 旁邊（下、上、右、左依序試），整組都在 view 裡。sizes 是幾種排法的（寬, 高），由好到差：
+    用第一個不會蓋到 avoid 的；都會蓋到（預覽很小、欄位放得很大）就挑不蓋到 at 這一點、而且蓋到最少的。
+    回傳 (第幾種排法, x, y)。"""
+    vx0, vy0, vx1, vy1 = view
+    near = (at[0] - 12, at[1] - 12, at[0] + 12, at[1] + 12)
+
+    def covered(x, y, w, h, b):
+        return max(0, min(x + w, b[2]) - max(x, b[0])) * max(0, min(y + h, b[3]) - max(y, b[1]))
+
+    best = None
+    for n, (w, h) in enumerate(sizes):
+        outside = max(0, w - (vx1 - vx0)) + max(0, h - (vy1 - vy0))  # 這種排法比預覽還大
+        for b in (avoid, near):
+            for x, y in ((at[0] - w / 2, b[3] + gap), (at[0] - w / 2, b[1] - gap - h),
+                         (b[2] + gap, at[1] - h / 2), (b[0] - gap - w, at[1] - h / 2)):
+                x, y = max(vx0, min(x, vx1 - w)), max(vy0, min(y, vy1 - h))
+                score = (outside, covered(x, y, w, h, near), covered(x, y, w, h, avoid))
+                if best is None or score < best[0]:
+                    best = (score, n, x, y)
+        if not any(best[0]):
+            break
+    return best[1:]
+
 
 
 class App(tk.Tk):
@@ -2618,7 +2659,8 @@ class App(tk.Tk):
         dlg = self._dialog("登錄清單")
         frm = ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
-        n_lines = text.count("\n")
+        sells = text.count(core.SELL_HEADER)
+        n_lines = text.count("\n") - sells
         where = f"{'財產' if kind and '財產' in kind else '物品'}帳務異動登錄"
         self._reg_where = where  # 測試用
         ttk.Label(frm, text=f"已複製，請至「{where}」", font=(UI_FONT, 15, "bold")).pack(anchor="w")
@@ -2626,8 +2668,9 @@ class App(tk.Tk):
                   font=(UI_FONT, 10, "bold")).pack(anchor="w", pady=(4, 0))
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "到財產系統的報廢頁面點「報廢批次登錄」書籤，貼上清單後開始批次登錄（同一編號、分號相連的會合併成一行）。\n"
-            "登錄不了的品項，按書籤的「複製結果」，再回來按「貼上登錄結果…」。")).pack(anchor="w", pady=(2, 6))
-        box = tk.Text(frm, height=min(14, n_lines + 2), width=60, font=("Consolas", 10))
+            "登錄不了的品項，按書籤的「複製結果」，再回來按「貼上登錄結果…」。"
+            + (f"\n「{core.SELL_HEADER}」是每件的預估變賣收入（清冊單價的 1/100），處理方式選「變賣」時才會用到。" if sells else ""))).pack(anchor="w", pady=(2, 6))
+        box = tk.Text(frm, height=min(14, n_lines + sells + 2), width=60, font=("Consolas", 10))
         box.insert("1.0", text)
         box.configure(state="disabled")
         box.pack(fill="both", expand=True)
@@ -2850,25 +2893,48 @@ class App(tk.Tk):
         ttk.Label(box, text="要印哪些", font=(UI_FONT, 10, "bold")).grid(row=0, column=0, sticky="nw", padx=(0, 14))
         lb["rb_filter"] = ttk.Radiobutton(box, text="依保管單位／保管人（清冊中現存的品項）", value="filter", variable=var_src)
         lb["rb_filter"].grid(row=0, column=1, columnspan=2, sticky="w")
-        ttk.Label(box, text="保管單位").grid(row=1, column=1, sticky="w", padx=(22, 8), pady=2)
-        lb["cb_unit"] = cb_unit = ttk.Combobox(box, textvariable=var_unit, width=26)
-        cb_unit.grid(row=1, column=2, sticky="w", pady=2)
-        ttk.Label(box, text="保管人").grid(row=2, column=1, sticky="w", padx=(22, 8), pady=2)
-        lb["cb_keeper"] = cb_keeper = ttk.Combobox(box, textvariable=var_keeper, width=26)
-        cb_keeper.grid(row=2, column=2, sticky="w", pady=2)
-        ttk.Label(box, style="Sub.TLabel", text="可以只填一個；打幾個字會列出符合的").grid(row=3, column=2, sticky="w")
+        fr = ttk.Frame(box)
+        fr.grid(row=1, column=1, columnspan=2, sticky="w", padx=(22, 0), pady=2)
+        ttk.Label(fr, text="保管單位").pack(side="left")
+        lb["cb_unit"] = cb_unit = ttk.Combobox(fr, textvariable=var_unit, width=20)
+        cb_unit.pack(side="left", padx=(6, 12))
+        ttk.Label(fr, text="保管人").pack(side="left")
+        lb["cb_keeper"] = cb_keeper = ttk.Combobox(fr, textvariable=var_keeper, width=16)
+        cb_keeper.pack(side="left", padx=(6, 0))
+        for cb in (cb_unit, cb_keeper):
+            Tooltip(cb, "可以只填一個；打幾個字會列出符合的")
         lb["rb_forms"] = ttk.Radiobutton(box, text="這次需求單上的品項", value="forms", variable=var_src)
         lb["rb_forms"].grid(row=4, column=1, columnspan=2, sticky="w", pady=(8, 0))
         lb["lbl_forms"] = ttk.Label(box, style="Sub.TLabel", text="")
         lb["lbl_forms"].grid(row=5, column=1, columnspan=2, sticky="w", padx=(22, 0))
-        ttk.Label(box, text="紙張", font=(UI_FONT, 10, "bold")).grid(row=6, column=0, sticky="nw", padx=(0, 14), pady=(12, 0))
+        lb["rb_search"] = ttk.Radiobutton(box, text="用編號、分號搜尋整份清冊", value="search", variable=var_src)
+        lb["rb_search"].grid(row=6, column=1, columnspan=2, sticky="w", pady=(8, 0))
+        sr = ttk.Frame(box)
+        sr.grid(row=7, column=1, columnspan=2, sticky="w", padx=(22, 0), pady=2)
+        lb["picked"], lb["found"], lb["find_job"] = {}, [], None  # picked：加入清單的品項（可以搜尋好幾次，一起印）
+        lb["var_id"], lb["var_sub"] = tk.StringVar(), tk.StringVar()
+        ttk.Label(sr, text="編號").pack(side="left")
+        lb["ent_id"] = ttk.Entry(sr, textvariable=lb["var_id"], width=20)
+        lb["ent_id"].pack(side="left", padx=(6, 12))
+        ttk.Label(sr, text="分號").pack(side="left")
+        lb["ent_sub"] = ttk.Entry(sr, textvariable=lb["var_sub"], width=10)
+        lb["ent_sub"].pack(side="left", padx=(6, 12))
+        Tooltip(lb["ent_id"], "打一部分也可以；也可以直接貼「編號-分號」")
+        Tooltip(lb["ent_sub"], "前面的 0 不用打；可以寫一段，例如 1-9")
+        lb["btn_add"] = ttk.Button(sr, text="加入清單", command=self._labels_add)
+        lb["btn_add"].pack(side="left", padx=(0, 6))
+        lb["btn_clear"] = ttk.Button(sr, text="清空清單", command=self._labels_clear)
+        lb["btn_clear"].pack(side="left")
+        lb["lbl_find"] = ttk.Label(box, style="Sub.TLabel", text=" ")
+        lb["lbl_find"].grid(row=8, column=1, columnspan=2, sticky="w", padx=(22, 0))
+        ttk.Label(box, text="紙張", font=(UI_FONT, 10, "bold")).grid(row=9, column=0, sticky="nw", padx=(0, 14), pady=(12, 0))
         pp = ttk.Frame(box)
-        pp.grid(row=6, column=1, columnspan=2, sticky="w", pady=(12, 0))
+        pp.grid(row=9, column=1, columnspan=2, sticky="w", pady=(12, 0))
         lb["rb_paper"] = {}
         for p in labels.PAPERS:
             lb["rb_paper"][p] = ttk.Radiobutton(pp, text=p, value=p, variable=var_paper)
             lb["rb_paper"][p].pack(side="left", padx=(0, 16))
-        ttk.Label(box, style="Sub.TLabel", text="專用標籤紙：不印格線；白紙：印格線，印出來自己剪").grid(row=7, column=1, columnspan=2, sticky="w")
+        ttk.Label(box, style="Sub.TLabel", text="專用標籤紙：不印格線；白紙：印格線，印出來自己剪").grid(row=10, column=1, columnspan=2, sticky="w")
 
         def typed(cb, key):
             t = cb.get().strip()
@@ -2881,6 +2947,10 @@ class App(tk.Tk):
         for cb in (cb_unit, cb_keeper):
             cb.bind("<<ComboboxSelected>>", lambda e: (var_src.set("filter"), self._labels_refresh()))
         var_src.trace_add("write", lambda *a: self._labels_refresh())
+        for v in (lb["var_id"], lb["var_sub"]):
+            v.trace_add("write", lambda *a: self._labels_find_later())
+        for e in (lb["ent_id"], lb["ent_sub"]):
+            e.bind("<Return>", lambda ev: self._labels_add())
         lb["lbl_n"] = ttk.Label(frm, text="", font=(UI_FONT, 11, "bold"))
         lb["lbl_n"].pack(anchor="w", pady=(14, 0))
         # 勾選清單：預設全勾，取消勾的不印（點一下切換；選好幾列按空白鍵一起切換）
@@ -2895,12 +2965,12 @@ class App(tk.Tk):
         lb["btn_none"].pack(side="left")
         lb["ent_q"] = ttk.Entry(tb, textvariable=var_q, width=18)
         lb["ent_q"].pack(side="right")
-        ttk.Label(tb, text="搜尋").pack(side="right", padx=(0, 6))
+        ttk.Label(tb, text="在清單裡找").pack(side="right", padx=(0, 6))
         Tooltip(lb["ent_q"], "打編號、名稱或保管人的幾個字，只列出符合的（全選／全不選只作用在列出來的）")
         lf = ttk.Frame(frm)
         lf.pack(fill="both", expand=True)
         cols = ("chk", "code", "name", "keeper")
-        lb["tree"] = tv = ttk.Treeview(lf, columns=cols, show="headings", height=9, selectmode="extended")
+        lb["tree"] = tv = ttk.Treeview(lf, columns=cols, show="headings", height=8, selectmode="extended")
         for c, t, w, st in (("chk", "印", 44, False), ("code", "編號－分號", 170, False),
                             ("name", "名稱", 200, True), ("keeper", "保管人", 90, False)):
             tv.heading(c, text=t)
@@ -2938,7 +3008,15 @@ class App(tk.Tk):
             n = len(lb["form_items"])
             lb["rb_forms"].configure(state="normal" if n else "disabled",
                                      text=f"這次需求單上的品項（{n} 筆）" if n else "這次需求單上的品項（比對完才有）")
-            lb["lbl_forms"].configure(text=f"另有 {lb['missing']} 頁在清冊找不到，不會印" if lb["missing"] else "")
+            lb["lbl_forms"].configure(text=f"另有 {lb['missing']} 頁在清冊找不到，不會印")
+            (lb["lbl_forms"].grid if lb["missing"] else lb["lbl_forms"].grid_remove)()
+            # 清冊可能換了：加入過的品項用新清冊的資料，新清冊沒有的拿掉
+            old, lb["picked"] = list(lb["picked"].values()), {}
+            for it in old:
+                now = reg.lookup(it.values.get("編號"), it.values.get("分號")) if reg else None
+                if now is not None:
+                    lb["picked"][self._label_key(now)] = now
+            self._labels_find()
             if not n and lb["var_src"].get() == "forms":
                 lb["var_src"].set("filter")
         self._labels_fill_tree()
@@ -2951,6 +3029,8 @@ class App(tk.Tk):
             txt, color = f"共 {len(its)} 張標籤，{(len(its) + labels.PER_PAGE - 1) // labels.PER_PAGE} 頁{part}", TEXT
         elif cands:
             txt, color = f"{len(cands)} 筆都沒勾，請在下面勾要印的", RED
+        elif lb["var_src"].get() == "search":
+            txt, color = "請輸入編號或分號，按「加入清單」", TEXT2
         elif lb["var_src"].get() == "filter" and not (lb["var_unit"].get().strip() or lb["var_keeper"].get().strip()):
             txt, color = "請選擇保管單位或保管人", TEXT2
         else:
@@ -2983,10 +3063,71 @@ class App(tk.Tk):
         for it, k in zip(cands, keys):
             v = it.values
             tv.insert("", "end", iid=k, values=("☑" if k not in lb["unchecked"] else "☐",
-                                                 f"{v.get('編號', '')}-{v.get('分號', '')}", v.get("名稱", ""), v.get("保管人", "")))
+                                                 f"{v.get('編號', '')}-{v.get('分號', '')}",
+                                                 v.get("名稱", "") + ("（已減損）" if "減損" in it.status else ""), v.get("保管人", "")))
         st = "normal" if keys else "disabled"
         lb["btn_all"].configure(state=st)
         lb["btn_none"].configure(state=st)
+        lb["btn_clear"].configure(state="normal" if lb["picked"] else "disabled")
+
+    LABEL_ADD_MAX = 500  # 一次最多加入幾筆（只打一兩個字會符合上萬筆）
+
+    def _labels_find_later(self):
+        """打字停一下再找（清冊可能上萬筆）。"""
+        lb = self.lb
+        if lb["find_job"]:
+            lb["frame"].after_cancel(lb["find_job"])
+        lb["find_job"] = lb["frame"].after(150, self._labels_find)
+
+    def _labels_find(self):
+        """用編號、分號在整份清冊找，寫出找到幾筆（按「加入清單」才放進下面的清單）。"""
+        lb = self.lb
+        if lb["find_job"]:
+            lb["frame"].after_cancel(lb["find_job"])
+            lb["find_job"] = None
+        a, b, reg = lb["var_id"].get().strip(), lb["var_sub"].get().strip(), lb["reg"]
+        found = {}
+        for it in reg.search(a, b) if reg else []:  # 清冊上同一個編號、分號有好幾列時只算一筆，現存的優先
+            found.setdefault(self._label_key(it), reg.lookup(it.values.get("編號"), it.values.get("分號")) or it)
+        lb["found"] = list(found.values())
+        n, new = len(found), sum(k not in lb["picked"] for k in found)
+        many = n > self.LABEL_ADD_MAX
+        if reg is None or not (a or b):
+            txt, color = "可以搜尋好幾次，加入的會一起印", TEXT2
+        elif not n:
+            txt, color = "清冊上沒有符合的品項", RED
+        elif many:
+            txt, color = f"符合的有 {n} 筆，太多了，請多打幾個字", RED
+        elif not new:
+            txt, color = f"找到 {n} 筆，都已經在清單裡", TEXT2
+        else:
+            txt, color = f"找到 {n} 筆" + (f"（{n - new} 筆已經在清單裡）" if new < n else "") + "，按「加入清單」或 Enter", TEXT
+        lb["lbl_find"].configure(text=txt, foreground=color)
+        lb["btn_add"].configure(state="normal" if new and not many else "disabled")
+
+    def _labels_add(self):
+        """把找到的加入清單。已減損的也列出來，但先不勾（平常不印）。"""
+        lb = self.lb
+        self._labels_find()
+        if "disabled" in str(lb["btn_add"].cget("state")):
+            return
+        for it in lb["found"]:
+            k = self._label_key(it)
+            if k not in lb["picked"]:
+                lb["picked"][k] = it
+                (lb["unchecked"].add if "減損" in it.status else lb["unchecked"].discard)(k)
+        lb["var_q"].set("")  # 清單有篩選的話先清掉，才看得到剛加入的
+        if lb["var_src"].get() != "search":
+            lb["var_src"].set("search")
+        self._labels_refresh()
+        self._labels_find()
+        lb["ent_id"].focus_set()
+        lb["ent_id"].selection_range(0, "end")
+
+    def _labels_clear(self):
+        self.lb["picked"].clear()
+        self._labels_refresh()
+        self._labels_find()
 
     def _labels_toggle(self, rows):
         lb = self.lb
@@ -3014,6 +3155,8 @@ class App(tk.Tk):
             return []
         if lb["var_src"].get() == "forms":
             return lb["form_items"]
+        if lb["var_src"].get() == "search":
+            return list(lb["picked"].values())
         u, k = lb["var_unit"].get().strip(), lb["var_keeper"].get().strip()
         if not u and not k:
             return []
@@ -3081,10 +3224,11 @@ class App(tk.Tk):
         missing = {i for i in scan if pos(owner(i)) == len(ledger)}
         return scan, target, missing
 
-    def _sheet_text(self, i):
+    def _sheet_text(self, i, total=True):
+        """這張紙的頁碼和編號（total：頁碼後面要不要寫總頁數）。"""
         f = self.results[i][0][0]
         many = len({r[0][0].file for r in self.results.values()}) > 1  # 好幾個掃描檔時加上檔名
-        where = (f"{Path(f.file).stem} " if many else "") + self._page_label(f.file, f.page)
+        where = (f"{Path(f.file).stem} " if many else "") + (self._page_label(f.file, f.page) if total else f"第 {f.page} 頁")
         if self.results[i][0][2] == ATTACH:
             return f"{where}　" + (f"第 {f.attach_to} 頁的附頁" if f.attach_to else "附頁")
         more = f" 等 {f.part[1]} 件" if f.part else ""
@@ -3099,7 +3243,8 @@ class App(tk.Tk):
             messagebox.showinfo("沒有要排的需求單", "這次的需求單都已抽除，沒有要排的紙本。")
             return
         dlg = self._dialog("紙本排序（照殘值處理清冊）")
-        ps = self.ps = dict(dlg=dlg, scan=scan, target=target, missing=missing, plan=None, p=0, j=0)
+        ps = self.ps = dict(dlg=dlg, scan=scan, target=target, missing=missing, plan=None, p=0, j=0,
+                            moves=sorter.make_moves(scan, target), how=None, show_first=False)
         frm = ps["frm"] = tk.Frame(dlg, bg=BG_APP, padx=22, pady=18)
         frm.pack(fill="both", expand=True)
         dlg.bind("<Right>", lambda e: self._ps_key(e, 1))
@@ -3123,46 +3268,117 @@ class App(tk.Tk):
         gone = len({(f.file, f.page) for f in fs}) - n
         special = any(f.part for f in fs) or any(r[0][2] == ATTACH for r in self.results.values())
         ttk.Label(frm, text="把需求單紙本照殘值處理清冊的順序排好", font=(UI_FONT, 13, "bold")).pack(anchor="w")
-        ttk.Label(frm, style="Sub.TLabel", wraplength=520, justify="left", text=(
-            f"共 {n} 張" + (f"（已抽除的 {gone} 張不排，請先從紙本抽出來，它們的附頁也一起）" if gone else "") + "。先把紙本照掃描的順序疊好（第 1 頁在最上面，正面朝上）。\n"
-            "接著從最上面一張一張拿，照畫面上的數字放到桌上「第幾堆」的最上面；一輪發完照提示把堆疊起來，"
-            "再發下一輪。最後一輪疊好，由上到下就是殘值處理清冊的順序。"
+        ttk.Label(frm, style="Sub.TLabel", wraplength=560, justify="left", text=(
+            f"共 {n} 張" + (f"（已抽除的 {gone} 張不排，請先從紙本抽出來，它們的附頁也一起）" if gone else "")
+            + "。先把紙本照掃描的順序疊好（第 1 頁在最上面，正面朝上）。"
             + (f"\n清冊上沒有的 {len(ps['missing'])} 張會排在最後。" if ps["missing"] else "")
             + ("\n一張寫好幾件的，排在清冊上最前面那一件的位置；附頁跟在它的需求單後面。" if special else ""))).pack(anchor="w", pady=(4, 12))
+        m = len(ps["moves"])
+        ps["lbl_bad"] = ttk.Label(frm, font=(UI_FONT, 11, "bold"),
+                                  text=f"{m} 張的位置不對，其他 {n - m} 張不用動" if m else "已經照清冊順序，不用排")
+        ps["lbl_bad"].pack(anchor="w", pady=(0, 6))
+        ps["plan"] = None
+        ps["var_k"] = var = tk.IntVar(value=ps.get("k") or sorter.suggest_piles(n))
+        ps["var_how"] = how = tk.StringVar()
+
+        def option(value, detail):
+            rb = ttk.Radiobutton(frm, value=value, variable=how, command=lambda: ps.update(how=value))
+            rb.pack(anchor="w", pady=(4, 0))
+            row = ttk.Frame(frm)
+            row.pack(anchor="w", padx=(24, 0))
+            ttk.Label(row, style="Sub.TLabel", text=detail).pack(side="left")
+            return rb, row
+        ps["rb_insert"], _row = option("insert", "一次一張：從整疊抽出來，插到畫面寫的那張下面")
+        ps["rb_deal"], row = option("deal", "從最上面一張一張拿，照數字放到那一堆最上面（桌上由左到右是第 1、2…堆）")
         row = ttk.Frame(frm)
-        row.pack(anchor="w")
+        row.pack(anchor="w", padx=(24, 0), pady=(4, 0))
         ttk.Label(row, text="桌上分幾堆：").pack(side="left")
-        ps["var_k"] = var = tk.IntVar(value=sorter.suggest_piles(n))
-        ps["spin"] = ttk.Spinbox(row, from_=2, to=16, width=4, textvariable=var, command=self._ps_hint)
+        ps["spin"] = ttk.Spinbox(row, from_=2, to=sorter.MAX_PILES, width=4, textvariable=var, command=self._ps_hint)
         ps["spin"].pack(side="left")
         ps["spin"].bind("<KeyRelease>", lambda e: self._ps_hint())
         ps["lbl_hint"] = ttk.Label(row, text="", style="Sub.TLabel")
         ps["lbl_hint"].pack(side="left", padx=(10, 0))
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(16, 0))
-        ps["btn_go"] = ttk.Button(b, text="開始第 1 輪 ▶", style="Accent.TButton", command=self._ps_begin)
+        ttk.Label(b, style="Sub.TLabel", text="開始後：Enter／空白鍵／→ 下一張，← 上一張").pack(side="left")
+        ps["btn_go"] = ttk.Button(b, text="開始 ▶", style="Accent.TButton", command=self._ps_begin)
         ps["btn_go"].pack(side="right")
         self._ps_hint()
         self._fit_styles(frm)
 
     def _ps_k(self):
         try:
-            return min(16, max(2, int(self.ps["var_k"].get())))
+            return min(sorter.MAX_PILES, max(2, int(self.ps["var_k"].get())))
         except (tk.TclError, ValueError):
             return 2
 
     def _ps_hint(self):
-        n, k = len(self.ps["scan"]), self._ps_k()
+        """兩種做法各要動幾次；沒有自己選過的話，選比較快的那種。"""
+        ps = self.ps
+        n, k, m = len(ps["scan"]), self._ps_k(), len(ps["moves"])
         p = sorter.n_passes(n, k)
-        self.ps["lbl_hint"].configure(text=f"→ 發 {p} 輪（每輪把整疊發一次）；堆越多輪數越少")
+        fast = "insert" if sorter.insert_is_faster(m, n, k) else "deal"
+        mark = {fast: "　← 建議"}
+        ps["rb_insert"].configure(text=f"抽出再插回：動 {2 * m} 次（{m} 張，抽、插各一次）" + mark.get("insert", ""))
+        ps["rb_deal"].configure(text=f"分堆重發：動 {n * p} 次（{n} 張 × {p} 輪）" + mark.get("deal", ""))
+        ps["lbl_hint"].configure(text=f"→ 發 {p} 輪；堆越多輪數越少")
+        ps["var_how"].set(ps["how"] or fast)
 
     def _ps_begin(self):
         ps = self.ps
-        ps["k"] = self._ps_k()
-        ps["plan"] = sorter.make_plan(ps["scan"], ps["target"], ps["k"])
         ps["p"], ps["j"] = 0, 0
-        self._ps_deal_screen()
-        ps["dlg"].center()  # 發牌畫面比較大：重新放到中間
+        ps["mode"] = ps["var_how"].get()
+        if ps["mode"] == "insert":
+            if ps["moves"]:
+                self._ps_move_screen()
+            else:
+                self._ps_done_screen()
+        else:
+            ps["k"] = self._ps_k()
+            ps["plan"] = sorter.make_plan(ps["scan"], ps["target"], ps["k"])
+            self._ps_deal_screen()
+        ps["dlg"].center()  # 換成大小不同的畫面：重新放到中間
+
+    def _ps_move_screen(self):
+        """「抽出再插回」：一次一張，抽出哪張、插到哪張的下面。"""
+        ps = self.ps
+        self._ps_clear()
+        frm = ps["frm"]
+        ps["lbl_where"] = ttk.Label(frm, text="", style="Sub.TLabel")
+        ps["lbl_where"].pack(anchor="w")
+        tk.Frame(frm, bg=BG_APP, width=810, height=1).pack()
+        box = tk.Frame(frm, bg=BG_APP)
+        box.pack(fill="x", pady=(14, 6))
+        box.columnconfigure(1, weight=1, minsize=420)
+        for r, k in ((0, "out"), (2, "in")):
+            ps[f"lbl_{k}_do"] = tk.Label(box, text="", bg=BG_APP, fg=ACCENT, font=(UI_FONT, 22, "bold"))
+            ps[f"lbl_{k}_do"].grid(row=r, column=0, sticky="w", padx=(0, 18), pady=(10, 0))
+            ps[f"lbl_{k}"] = tk.Label(box, text="", bg=BG_APP, fg=TEXT, font=(UI_FONT, 16, "bold"), anchor="w")
+            ps[f"lbl_{k}"].grid(row=r, column=1, sticky="w", pady=(10, 0))
+            ps[f"lbl_{k}_at"] = ttk.Label(box, text="", style="Sub.TLabel")
+            ps[f"lbl_{k}_at"].grid(row=r + 1, column=1, sticky="w")
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(16, 0))
+        ps["btn_next"] = ttk.Button(b, text="插好了 ▶", style="Accent.TButton", command=lambda: self._ps_step(1))
+        ps["btn_next"].pack(side="right")
+        ps["btn_prev"] = ttk.Button(b, text="◀ 上一張", command=lambda: self._ps_step(-1))
+        ps["btn_prev"].pack(side="right", padx=(0, 6))
+        self._fit_styles(frm)
+        self._ps_show_move()
+
+    def _ps_show_move(self):
+        ps = self.ps
+        mv = ps["moves"][ps["j"]]
+        ps["lbl_where"].configure(text=f"還有 {len(ps['moves']) - ps['j']} 張要換位置")
+        ps["lbl_out_do"].configure(text="抽出")
+        ps["lbl_out"].configure(text=self._sheet_text(mv.sheet, total=False))
+        ps["lbl_out_at"].configure(text=f"從上面數第 {mv.at} 張")
+        top = mv.under is None
+        ps["lbl_in_do"].configure(text="放到" if top else "插到")
+        ps["lbl_in"].configure(text="整疊最上面" if top else f"{self._sheet_text(mv.under, total=False)}　的下面")
+        ps["lbl_in_at"].configure(text="" if top else f"抽出後從上面數第 {mv.under_at} 張")
+        ps["btn_prev"].configure(state="normal" if ps["j"] else "disabled")
+        ps["btn_next"].focus_set()
 
     def _ps_piles(self):
         """這一輪發完時每一疊（堆）有哪些紙：[[(第幾張拿到, 紙), …], …]，每疊第一個是最先放的（在最下面）。"""
@@ -3186,8 +3402,9 @@ class App(tk.Tk):
             tv.column(c, width=w, anchor="w", stretch=c in ("first", "top"))
         tv.tag_configure("now", background=ACCENT_SOFT)
         for d, pile in enumerate(piles):
-            first = self._sheet_text(pile[0][1]) if pile else "（這輪沒有）"
-            vals = (f"第 {d + 1} 堆", len(pile), first, self._sheet_text(pile[-1][1]) if pile else "") if top else \
+            first = self._sheet_text(pile[0][1], total=False) if pile else "（這輪沒有）"
+            last = "" if not pile else "同一張" if len(pile) == 1 else self._sheet_text(pile[-1][1], total=False)
+            vals = (f"第 {d + 1} 堆", len(pile), first, last) if top else \
                    (f"第 {d + 1} 堆", pile[0][0] + 1 if pile else "—", first)
             tv.insert("", "end", iid=str(d), values=vals)
         if len(piles) > 8:
@@ -3224,45 +3441,53 @@ class App(tk.Tk):
                 sc.set(sc.get(e.x, e.y))
                 sc.update_idletasks()  # 滑塊移到滑鼠下面，按住可以接著拖
         sc.bind("<Button-1>", jump)
-        ps["lbl_round1"] = ttk.Label(frm, text=f"第 {ps['p'] + 1} 輪第一張（整疊最上面）：{self._sheet_text(deal[0][0])}")
-        ps["lbl_round1"].pack(anchor="w")
-        ps["lbl_pile"] = tk.Label(frm, text="", bg=BG_APP, fg=ACCENT, font=(UI_FONT, 44, "bold"))
-        ps["lbl_pile"].pack(pady=(8, 2))
-        ps["lbl_sheet"] = ttk.Label(frm, text="", font=(UI_FONT, 12))
-        ps["lbl_sheet"].pack()
+        tk.Frame(frm, bg=BG_APP, width=810, height=1).pack()  # 固定最小寬度：換下一張時字長不同，視窗也不會忽大忽小
+        ps["lbl_pile"] = tk.Label(frm, text="", bg=BG_APP, fg=ACCENT, font=(UI_FONT, 54, "bold"), width=8)
+        ps["lbl_pile"].pack(pady=(14, 4))
+        ps["lbl_sheet"] = ttk.Label(frm, text="", font=(UI_FONT, 15))
+        ps["lbl_sheet"].pack(padx=40)
         ps["lbl_first"] = ttk.Label(frm, text=" ", foreground=ACCENT, font=(UI_FONT, 10, "bold"))
-        ps["lbl_first"].pack(pady=(2, 0))
-        ttk.Label(frm, style="Sub.TLabel", text="（核對手上那張的頁碼、編號；Enter／空白鍵／→ 下一張，← 上一張）").pack(pady=(4, 0))
-        ps["tree"] = self._ps_table(frm)
+        ps["lbl_first"].pack(pady=(4, 0))
+        ps["tree"] = self._ps_table(frm) if ps["show_first"] else None
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(16, 0))
         ps["btn_next"] = ttk.Button(b, text="放好了，下一張 ▶", style="Accent.TButton", command=lambda: self._ps_step(1))
         ps["btn_next"].pack(side="right")
         ps["btn_prev"] = ttk.Button(b, text="◀ 上一張", command=lambda: self._ps_step(-1))
         ps["btn_prev"].pack(side="right", padx=(0, 6))
+        ps["btn_first"] = ttk.Button(b, text="收起每堆第一張" if ps["show_first"] else "看每堆第一張", command=self._ps_toggle_first)
+        ps["btn_first"].pack(side="left", padx=(0, 24))
         self._fit_styles(frm)
         self._ps_show()
+
+    def _ps_toggle_first(self):
+        """發牌畫面平常只寫手上這張；要核對每堆的第一張是哪張時再展開。"""
+        self.ps["show_first"] = not self.ps["show_first"]
+        self._ps_deal_screen()
 
     def _ps_show(self):
         ps = self.ps
         deal = ps["plan"][ps["p"]].deal
         sheet, pile = deal[ps["j"]]
-        ps["lbl_where"].configure(text=f"第 {ps['p'] + 1} / {len(ps['plan'])} 輪　第 {ps['j'] + 1} / {len(deal)} 張"
-                                       f"　（桌上 {ps['k']} 堆，從左到右 1～{ps['k']}）")
+        ps["lbl_where"].configure(text=f"第 {ps['p'] + 1} 輪，共 {len(ps['plan'])} 輪　這輪還有 {len(deal) - ps['j']} 張")
         ps["lbl_pile"].configure(text=f"放第 {pile + 1} 堆")
-        ps["lbl_sheet"].configure(text=self._sheet_text(sheet))
+        ps["lbl_sheet"].configure(text=self._sheet_text(sheet, total=False))
         is_first = all(d != pile for _s, d in deal[:ps["j"]])
-        ps["lbl_first"].configure(text=f"★ 這張是第 {pile + 1} 堆的第一張" if is_first else " ")
+        ps["lbl_first"].configure(text="★ 這堆的第一張" if is_first else " ")
         ps["scale"].set(ps["j"])
-        for iid in ps["tree"].get_children():
-            ps["tree"].item(iid, tags=("now",) if iid == str(pile) else ())
-        ps["tree"].see(str(pile))
+        if ps["tree"] is not None:
+            for iid in ps["tree"].get_children():
+                ps["tree"].item(iid, tags=("now",) if iid == str(pile) else ())
+            ps["tree"].see(str(pile))
         ps["btn_prev"].configure(state="normal" if ps["j"] or ps["p"] else "disabled")
         ps["btn_next"].focus_set()
 
     def _ps_key(self, e, d):
         ps = getattr(self, "ps", None)
         if not ps or self._key_repeat(e):  # 按住不放、連按：不連發（放開才算下一次）
+            return "break"
+        if ps.get("mode") == "insert" and "lbl_out" in ps and ps["lbl_out"].winfo_exists():
+            self._ps_step(d)
             return "break"
         if ps.get("plan") is None or "lbl_pile" not in ps or not ps["lbl_pile"].winfo_exists():
             # 「疊好了」：剛換到這個畫面 0.6 秒內的按鍵不算（按住 Enter 不放才不會跳過疊牌）
@@ -3275,6 +3500,14 @@ class App(tk.Tk):
 
     def _ps_step(self, d):
         ps = self.ps
+        if ps["mode"] == "insert":
+            j = ps["j"] + d
+            if j >= len(ps["moves"]):
+                self._ps_done_screen()
+            elif j >= 0:
+                ps["j"] = j
+                self._ps_show_move()
+            return None
         deal = ps["plan"][ps["p"]].deal
         j = ps["j"] + d
         if j < 0:
@@ -3302,7 +3535,7 @@ class App(tk.Tk):
         self._ps_table(frm, top=True)
         nxt = ps["target"][0] if last else ps["plan"][ps["p"] + 1].deal[0][0]
         ps["lbl_top"] = ttk.Label(frm, text=("疊好後最上面那張" if last else f"疊好後最上面那張（第 {ps['p'] + 2} 輪第一張）")
-                                  + f"應該是：{self._sheet_text(nxt)}", font=(UI_FONT, 10, "bold"))
+                                  + f"應該是：{self._sheet_text(nxt, total=False)}", font=(UI_FONT, 10, "bold"))
         ps["lbl_top"].pack(anchor="w", pady=(10, 12))
         b = ttk.Frame(frm)
         b.pack(fill="x")
@@ -4349,7 +4582,8 @@ class App(tk.Tk):
         self._draw_gesture()
 
     def _draw_gesture(self):
-        """拖移時在按下的位置畫出四個方向各是什麼動作，目前方向的那個變藍色。"""
+        """拖移時畫出四個方向各是什麼動作（目前方向的那個變藍色）。四個選項排成一組（通常是十字），
+        整組放在按下的欄位旁邊、預覽看得到的範圍內：不會被邊框切到，也不會蓋住欄位或彼此重疊。"""
         c = self.canvas
         c.delete("gesture")
         d = getattr(self, "_drag", None)
@@ -4358,26 +4592,35 @@ class App(tk.Tk):
         ox, oy = c.canvasx(d["x"]), c.canvasy(d["y"])
         c.create_line(ox, oy, c.canvasx(d["ex"]), c.canvasy(d["ey"]), fill=ACCENT, width=3, tags="gesture")
         c.create_oval(ox - 6, oy - 6, ox + 6, oy + 6, fill=ACCENT, outline="", tags="gesture")
-        off = {"up": (0, -64), "down": (0, 64), "left": (-118, 0), "right": (118, 0)}
-        vx0, vy0 = c.canvasx(0), c.canvasy(0)
-        vx1, vy1 = vx0 + c.winfo_width(), vy0 + c.winfo_height()
         arrow = {"up": "↑", "down": "↓", "left": "←", "right": "→"}
-        for k, (dx, dy) in off.items():
-            act = self.gestures.get(k, "none")
-            if act == "none":
-                continue
-            on = k == d["dir"]
-            t = c.create_text(ox + dx, oy + dy, text=f"{arrow[k]} {GESTURE_ACTIONS[act]}", tags="gesture",
+        acts = {k: f"{arrow[k]} {GESTURE_ACTIONS[self.gestures.get(k, 'none')]}" for k in ("up", "left", "right", "down")
+                if self.gestures.get(k, "none") != "none"}
+        if acts:
+            bold = tk.font.Font(family=UI_FONT, size=11, weight="bold")  # 用粗體量：變藍色時大小不變
+            w = max(bold.measure(t) for t in acts.values()) + 20
+            h = bold.metrics("linespace") + 8
+            vx, vy, vw, vh = c.canvasx(0), c.canvasy(0), c.winfo_width(), c.winfo_height()
+            lays = gesture_layouts(list(acts), w, h)
+            n, x0, y0 = place_beside(self._gesture_avoid(d, ox, oy), (ox, oy), [(cw, ch) for _c, cw, ch in lays],
+                                     (vx + 8, vy + 8, vx + vw - 8, vy + vh - 8))
+            cells, cw, ch = lays[n]
+            c.create_rectangle(x0 - 6, y0 - 6, x0 + cw + 6, y0 + ch + 6, fill=BG_APP, outline=LINE, tags=("gesture", "gesture_card"))
+            for k, (x, y) in cells.items():
+                on = k == d["dir"]
+                c.create_rectangle(x0 + x, y0 + y, x0 + x + w, y0 + y + h, fill=ACCENT if on else SURFACE,
+                                   outline=ACCENT if on else LINE, tags=("gesture", "gesture_box"))
+                c.create_text(x0 + x + w / 2, y0 + y + h / 2, text=acts[k], tags=("gesture", "gesture_text"),
                               fill="#ffffff" if on else TEXT, font=(UI_FONT, 11, "bold" if on else "normal"))
-            x1, y1, x2, y2 = c.bbox(t)
-            sx = max(0, vx0 + 12 - x1) - max(0, x2 - (vx1 - 12))  # 靠邊時往內移，整個看得到
-            sy = max(0, vy0 + 8 - y1) - max(0, y2 - (vy1 - 8))
-            if sx or sy:
-                c.move(t, sx, sy)
-                x1, y1, x2, y2 = x1 + sx, y1 + sy, x2 + sx, y2 + sy
-            r = c.create_rectangle(x1 - 10, y1 - 6, x2 + 10, y2 + 6, fill=ACCENT if on else SURFACE,
-                                   outline=ACCENT if on else LINE, tags="gesture")
-            c.tag_lower(r, t)
+
+    def _gesture_avoid(self, d, ox, oy):
+        """拖移選項不要蓋到的範圍（畫布座標）：按下的欄位（標題和值）；沒按在欄位上就是按下的位置四周。"""
+        x0, y0, x1, y1 = ox - 24, oy - 24, ox + 24, oy + 24
+        f = self.results[self.shown][0][0] if self.shown in self.results else None
+        if f is not None and self._zoom and d["field"] in f.boxes:
+            k = self._zoom * (f.scale or 1.0)
+            for bx, by, bw, bh in f.boxes[d["field"]]:
+                x0, y0, x1, y1 = min(x0, bx * k), min(y0, by * k), max(x1, (bx + bw) * k), max(y1, (by + bh) * k)
+        return x0, y0, x1, y1
 
     def _on_canvas_release(self, e):
         d, self._drag = getattr(self, "_drag", None), None

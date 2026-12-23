@@ -29,7 +29,7 @@ def r1(u):
     u.click(app.btn_mark_page)
     eq(u.results(), ["已確認無誤"], "看過紙本按「整頁無異常」")
     text = core.registration_list([r for r, _ in app._all_eff()], app.final[3], app.ov)[0]
-    eq(text, "#PTOOL財產報廢\n123456789 123", "可以列入登錄清單")
+    eq(text, "#PTOOL財產報廢\n123456789 123\n#變賣收入 123456789 123 89", "可以列入登錄清單")
     u.start(True, r2)
 
 

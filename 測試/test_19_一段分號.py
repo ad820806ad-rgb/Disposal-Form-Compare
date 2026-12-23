@@ -62,7 +62,7 @@ def r1(u):
     u.select(1)
     has(app.lbl_page.cget("text"), "第 2／3 件", "右邊標題寫第幾件")
     text = core.registration_list([r for r, _ in app._all_eff()], app.final[3], app.ov)[0]
-    eq(text, "#PTOOL財產報廢\n123456789 123-124", "登錄清單：沒問題的合併成一段")
+    eq(text, "#PTOOL財產報廢\n123456789 123-124\n#變賣收入 123456789 123-124 89", "登錄清單：沒問題的合併成一段")
 
     section("每一件各自標記")
     u.select(2)
