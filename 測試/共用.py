@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import ctypes
 import faulthandler
 import os
@@ -122,8 +123,9 @@ def write_register(folder: Path, override=None, extra_rows=()):
     return folder
 
 
-def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
-    """建立「測試/輸出/<name>」：需求單掃描、清冊、殘值處理清冊各一個子資料夾（和程式預設的資料夾名稱相同）。"""
+def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True, tick_all=True):
+    """建立「測試/輸出/<name>」：需求單掃描、清冊、殘值處理清冊各一個子資料夾（和程式預設的資料夾名稱相同）。
+    tick_all：好幾份需求單時全部勾好（像上次選過）；False＝什麼都沒選過，程式自己預載一份。"""
     w = OUT / name
     shutil.rmtree(w, ignore_errors=True)
     w.mkdir(parents=True)
@@ -134,7 +136,10 @@ def workdir(name, forms=(FORMS_PDF,), register_override=None, cache=True):
     (w / "殘值處理清冊").mkdir()
     shutil.copy(LEDGER_PDF, w / "殘值處理清冊")
     write_register(w / "清冊", register_override)
-    (w / "介面設定.json").write_text('{"tour_done": true}', encoding="utf-8")  # 不要自動跳出操作導覽
+    layout = {"tour_done": True}  # 不要自動跳出操作導覽
+    if tick_all and len(forms) > 1:
+        layout["inputs"] = {"forms_list": [[str(w / "需求單掃描" / Path(f).name), True] for f in forms]}
+    (w / "介面設定.json").write_text(json.dumps(layout, ensure_ascii=False), encoding="utf-8")
     if not REAL_OCR:  # 不能辨識（或指定用存好的結果）：放入存好的辨識結果，程式會當成辨識過
         shutil.copytree(OCR_FIXTURE, w / core.CACHE_DIR)
     elif cache and SHARED_CACHE.exists():

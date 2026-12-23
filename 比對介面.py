@@ -84,7 +84,7 @@ STEPS = [
 
 # 每一步的小步驟（點上方的步驟，下面的面板列出 a、b、c…）
 SUBSTEPS = [
-    ["選需求單掃描 PDF、清冊 Excel（起步卡或點檔名換）",
+    ["選需求單掃描 PDF（可以加入多份、勾選要比對的）、清冊 Excel；點檔名可以換",
      "按「開始檢查」，等辨識、比對完",
      "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」；沒讀到編號的按「手動填寫編號／分號」",
      "系統登錄不了（之前報廢過）的按「無法登錄」"],
@@ -667,12 +667,17 @@ class App(tk.Tk):
         self.gestures = dict(GESTURE_DEFAULT)
         self.gestures.update({d: a for d, a in (self._layout.get("gestures") or {}).items()
                               if d in GESTURE_DEFAULT and a in GESTURE_ACTIONS})
-        # 需求單掃描、清冊：一次處理一個檔案（按「選擇檔案…」選）。沒選過時是預設資料夾（資料夾裡的檔案全部用）
+        # 需求單掃描：預設一份，可以加入好幾份、勾選要比對的（form_list）；清冊一次一個檔案。
+        # 沒選過時是預設資料夾（需求單掃描先勾最新的一份）
         last = self._layout.get("inputs") or {}
         def _last(key, folder):
             f = last.get(key)
             return f if f and Path(f).is_file() else str(core.HERE / folder)
-        self.var_forms = tk.StringVar(value=_last("forms", "需求單掃描"))
+        self.form_list = self._load_form_list(last)  # [[路徑, 有沒有勾], …]
+        self._run_forms = []  # 畫面上的結果是哪幾份
+        on = next((str(p) for p, k in self.form_list if k), None)
+        self.var_forms = tk.StringVar(value=on or _last("forms", "需求單掃描"))
+        self._forms_src = on  # form_list 是照哪個路徑建的（路徑從別處改掉時重建）
         self.var_register = tk.StringVar(value=_last("register", "清冊"))
         self.var_ledger = tk.StringVar(value=str(core.HERE / "殘值處理清冊"))
 
@@ -1083,8 +1088,8 @@ class App(tk.Tk):
         tk.Label(box, text="開始之前", bg=SURFACE, font=(UI_FONT, 17, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
         tk.Label(box, text="照順序做這三件事，程式會辨識需求單並和清冊比對。", bg=SURFACE, fg=TEXT2
                  ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 16))
-        rows = (("選擇需求單掃描的 PDF（一頁一張需求單）", "forms"),
-                ("選擇財產系統匯出的清冊 Excel（財產或物品，這次處理的那一種）", "register"))
+        rows = (("選擇需求單掃描 PDF（一頁一張）", "forms"),
+                ("選擇清冊 Excel（這次處理的財產或物品）", "register"))
         self._sc_n = []
         for k, (text, var) in enumerate(rows):
             r = 2 + k
@@ -1093,11 +1098,18 @@ class App(tk.Tk):
             cv.create_text(14, 14, text=str(k + 1), fill="#ffffff", font=(UI_FONT, 10, "bold"))
             cv.grid(row=r, column=0, sticky="n", pady=6, padx=(0, 12))
             tk.Label(box, text=text, bg=SURFACE, font=(UI_FONT, 11), anchor="w").grid(row=r, column=1, sticky="w", pady=6)
-            n = tk.Label(box, text="", bg=SURFACE, font=(UI_FONT, 10, "bold"), anchor="w")
+            n = tk.Label(box, text="", bg=SURFACE, font=(UI_FONT, 10, "bold"), anchor="w", justify="left",
+                         wraplength=250)  # 檔名很長時換行，視窗窄也不會把按鈕擠出去
             n.grid(row=r, column=2, sticky="w", padx=(16, 16))
             self._sc_n.append(n)
-            b = ttk.Button(box, text="選擇檔案…", command=lambda k=var: self._choose_file(k))
-            b.grid(row=r, column=3, sticky="e")
+            bf = tk.Frame(box, bg=SURFACE)
+            bf.grid(row=r, column=3, sticky="e")
+            b = ttk.Button(bf, text="選擇檔案…", command=lambda k=var: self._choose_file(k))
+            b.pack(side="right")
+            if var == "forms":
+                self.btn_more_forms = ttk.Button(bf, text="加入多份…", command=self.open_forms)
+                self.btn_more_forms.pack(side="right", padx=(0, 8))
+                Tooltip(self.btn_more_forms, "加入好幾份需求單掃描檔，勾選這次要比對哪幾份")
             setattr(self, f"btn_choose_{var}", b)
         cv = tk.Canvas(box, width=28, height=28, bg=SURFACE, highlightthickness=0)
         cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
@@ -1125,7 +1137,7 @@ class App(tk.Tk):
             (self.step_bar, "五個步驟",
              "整個流程分五步，照順序做就好。藍色圓圈是現在該做的，綠色勾勾是做完的；點步驟可以看那一步。"),
             (self.btn_choose_forms, "① 選需求單掃描檔",
-             "把整疊報廢需求單掃描成一個 PDF（一頁一張），按這裡選它。選過的檔案下次打開會記住。"),
+             "把整疊報廢需求單掃描成一個 PDF（一頁一張），按這裡選它。有好幾份就按「加入多份…」，勾選要比對的。選過的檔案下次打開會記住。"),
             (self.btn_choose_register, "② 選清冊",
              "選財產系統匯出的清冊 Excel（這次處理的是財產就選財產清冊，物品就選物品清冊）。"),
             (self.btn_start, "③ 開始檢查",
@@ -1257,22 +1269,30 @@ class App(tk.Tk):
 
     def _path_row(self, parent, r, label, var, kind=None):
         ttk.Label(parent, text=label).grid(row=r, column=0, sticky="w", pady=1)
-        ttk.Entry(parent, textvariable=var).grid(row=r, column=1, sticky="ew", padx=8, pady=1)
+        ent = ttk.Entry(parent, textvariable=var)
+        ent.grid(row=r, column=1, sticky="ew", padx=8, pady=1)
         var.trace_add("write", lambda *a: self._refresh_counts_of_inputs())
-        ttk.Button(parent, text="瀏覽…", width=7,
-                   command=lambda: self._choose_file(kind) if kind else self._browse(var)).grid(row=r, column=2, pady=1)
+        cmd = {"forms": self.open_forms, "register": lambda: self._choose_file("register")}.get(kind, lambda: self._browse(var))
+        if kind == "forms":  # 可能勾了好幾份：路徑用清單選，不用打字
+            ent.configure(state="readonly")
+        ttk.Button(parent, text="瀏覽…", width=7, command=cmd).grid(row=r, column=2, pady=1)
         ttk.Button(parent, text="開啟", width=5,
                    command=lambda: self._open_folder(var)).grid(row=r, column=3, pady=1, padx=(4, 0))
 
     def _folder_chip(self, parent, name, var, kind=None):
         """摘要：「名稱：檔名」或「名稱：N 個檔案」。滑鼠停著顯示完整路徑。
-        kind（需求單掃描、清冊）：點一下選別的檔案；其他：點一下開啟資料夾。回傳顯示檔案數的標籤。"""
+        需求單掃描：點一下開清單，加入或勾選要比對的；清冊：點一下選別的檔案；其他：點一下開啟資料夾。
+        回傳顯示檔案數的標籤。"""
         box = tk.Frame(parent, bg=SURFACE)
         box.pack(side="left", padx=(0, 22), before=parent.winfo_children()[0])
         tk.Label(box, text=name + "：", bg=SURFACE, fg=TEXT2).pack(side="left")
         n = tk.Label(box, text="", bg=SURFACE, cursor="hand2")
         n.pack(side="left")
-        if kind:
+        if kind == "forms":
+            n.bind("<Button-1>", lambda e: self.open_forms())
+            Tooltip(n, lambda: "\n".join([str(p) for p in self._form_files()] or ["還沒選檔案"])
+                    + "\n（點一下加入、勾選要比對的需求單）")
+        elif kind:
             n.bind("<Button-1>", lambda e: self._choose_file(kind))
             Tooltip(n, lambda: f"{var.get()}\n（點一下換一個檔案）")
         else:
@@ -1281,7 +1301,7 @@ class App(tk.Tk):
         return n
 
     def _choose_file(self, kind):
-        """選這次要處理的需求單掃描 PDF 或清冊 Excel（一次一個），記住下次打開沿用。"""
+        """選一個需求單掃描 PDF 或清冊 Excel，記住下次打開沿用。需求單：只勾新選的這份，之前的留在清單裡不勾。"""
         var, folder, title, types = {
             "forms": (self.var_forms, "需求單掃描", "選擇需求單掃描檔（PDF）", [("PDF", "*.pdf")]),
             "register": (self.var_register, "清冊", "選擇清冊（Excel）",
@@ -1292,10 +1312,185 @@ class App(tk.Tk):
         f = filedialog.askopenfilename(parent=self, title=title, initialdir=str(start), filetypes=types)
         if not f:
             return False
+        if kind == "forms":
+            new = Path(f)
+            self._set_form_list([[p, False] for p, _on in self.form_list if p.name != new.name] + [[new, True]])
+            return True
         var.set(str(Path(f)))
         self._layout.setdefault("inputs", {})[kind] = str(Path(f))
         self._save_layout()
         return True
+
+    # ---------- 需求單掃描：預設一份，可以加入好幾份、自由勾選
+    @staticmethod
+    def _load_form_list(last):
+        """上次的清單（檔案不見的拿掉）。勾的都不見了就勾最後加入的那份。"""
+        rows = []
+        for it in last.get("forms_list") or []:
+            if isinstance(it, list) and len(it) == 2 and isinstance(it[0], str) and Path(it[0]).is_file():
+                rows.append([Path(it[0]), bool(it[1])])
+        if rows and not any(on for _p, on in rows):
+            rows[-1][1] = True
+        return rows
+
+    def _sync_forms(self):
+        """路徑換成別的檔案、資料夾時重建清單。資料夾：列出裡面全部的 PDF，先勾最新的一份。"""
+        src = self.var_forms.get()
+        p = Path(src)
+        if src != self._forms_src:
+            self._forms_src = src
+            self.form_list = [[f, True] for f in self._pdfs(p)] if p.is_file() else []
+        if p.is_dir():
+            on = {f for f, k in self.form_list if k}
+            files = self._pdfs(p)
+            if files and not on & set(files):
+                on = {max(files, key=lambda f: f.stat().st_mtime)}
+            self.form_list = [[f, f in on] for f in files]
+
+    def _form_files(self):
+        """這次要比對的需求單掃描檔（有勾的）。"""
+        return [p for p, on in self.form_list if on and p.is_file()]
+
+    def _set_form_list(self, rows):
+        """換成這份清單並記住；最多留 20 份，太多時先拿掉最早加入、沒勾的。"""
+        extra = len(rows) - 20
+        keep = []
+        for p, on in rows:
+            if extra > 0 and not on:
+                extra -= 1
+            else:
+                keep.append([p, on])
+        self.form_list = keep
+        self._forms_src = next(str(p) for p, on in keep if on)
+        self.var_forms.set(self._forms_src)  # 會更新畫面上的檔名
+        inputs = self._layout.setdefault("inputs", {})
+        inputs["forms"] = self._forms_src
+        inputs["forms_list"] = [[str(p), on] for p, on in keep]
+        self._save_layout()
+
+    def open_forms(self):
+        """「選擇需求單」視窗：加入好幾份掃描檔，勾選這次要比對哪幾份。"""
+        if self._running():
+            return
+        self._sync_forms()
+        dlg = self._dialog("選擇需求單")
+        frm = ttk.Frame(dlg, padding=18)
+        frm.pack(fill="both", expand=True)
+        fl = self.fl = dict(dlg=dlg, rows=[list(r) for r in self.form_list])
+        ttk.Label(frm, text="要比對哪幾份需求單", font=(UI_FONT, 13, "bold")).pack(anchor="w")
+        ttk.Label(frm, text="點一下勾選或取消。沒勾的留在清單裡，之後可以再勾回來。", style="Sub.TLabel"
+                  ).pack(anchor="w", pady=(2, 10))
+        tb = ttk.Frame(frm)
+        tb.pack(fill="x", pady=(0, 6))
+        fl["btn_add"] = ttk.Button(tb, text="加入檔案…", command=self._forms_add)
+        fl["btn_add"].pack(side="left")
+        fl["btn_all"] = ttk.Button(tb, text="全選", command=lambda: self._forms_check(range(len(fl["rows"])), True))
+        fl["btn_all"].pack(side="left", padx=(6, 0))
+        fl["btn_none"] = ttk.Button(tb, text="全不選", command=lambda: self._forms_check(range(len(fl["rows"])), False))
+        fl["btn_none"].pack(side="left", padx=(6, 0))
+        fl["btn_del"] = ttk.Button(tb, text="從清單移除", command=self._forms_remove)
+        fl["btn_del"].pack(side="right")
+        Tooltip(fl["btn_del"], "把選到的（反藍的）那幾列從清單拿掉，不會刪除檔案")
+        lf = ttk.Frame(frm)
+        lf.pack(fill="both", expand=True)
+        cols = (("chk", "比對", 52, "center"), ("name", "檔名", 300, "w"), ("n", "頁數", 60, "center"),
+                ("folder", "資料夾", 260, "w"))
+        tv = fl["tree"] = ttk.Treeview(lf, columns=[c[0] for c in cols], show="headings", height=8, selectmode="extended")
+        for c, t, w, a in cols:
+            tv.heading(c, text=t)
+            tv.column(c, width=w, minwidth=40, stretch=c in ("name", "folder"), anchor=a)
+        sb = ttk.Scrollbar(lf, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+
+        def click(e):
+            row = tv.identify_row(e.y) if tv.identify_region(e.x, e.y) == "cell" else ""
+            if row and not (e.state & 0x0005):  # 按著 Ctrl／Shift 是多選，不切換
+                self._forms_check([int(row)])
+        tv.bind("<ButtonRelease-1>", click)
+        tv.bind("<space>", lambda e: (self._forms_check([int(i) for i in tv.selection()]), "break")[1])
+        fl["lbl"] = ttk.Label(frm, text=" ", wraplength=660, justify="left")
+        fl["lbl"].pack(anchor="w", pady=(8, 0))
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(10, 0))
+        fl["btn_ok"] = ttk.Button(b, text="確定", style="Accent.TButton", command=self._forms_ok)
+        fl["btn_ok"].pack(side="right")
+        ttk.Button(b, text="取消", command=dlg.destroy).pack(side="right", padx=(0, 8))
+        self._forms_fill()
+        self._fit_styles(frm)
+
+    def _forms_fill(self):
+        fl = self.fl
+        tv = fl["tree"]
+        tv.delete(*tv.get_children())
+        pages = fl.setdefault("pages", {})
+        for i, (p, on) in enumerate(fl["rows"]):
+            if p not in pages:
+                try:
+                    pages[p] = printing.page_count(p)
+                except Exception:  # 檔案不見、壞掉：仍列出來，但不能勾
+                    pages[p] = 0
+            if not pages[p]:
+                fl["rows"][i][1] = on = False
+            tv.insert("", "end", iid=str(i), values=("☑" if on else "☐", p.name, pages[p] or "打不開", str(p.parent)))
+        self._forms_state()
+
+    def _forms_state(self):
+        fl = self.fl
+        on = [p for p, k in fl["rows"] if k]
+        names = [p.name for p in on]
+        twice = next((n for n in names if names.count(n) > 1), None)  # 標記照檔名記：同名的兩份會混在一起
+        rerun = bool(self.results) and on != self._run_forms
+        if twice:
+            txt, color = f"有兩份的檔名都是「{twice}」，標記會混在一起：一次只勾一份，或先把其中一個檔案改名。", RED
+        elif not on:
+            txt, color = "還沒勾要比對的需求單。" if fl["rows"] else "按「加入檔案…」選需求單掃描 PDF，可以一次選好幾份。", RED
+        else:
+            txt, color = f"勾了 {len(on)} 份，共 {sum(fl['pages'][p] for p in on)} 頁", TEXT
+        fl["lbl"].configure(text=txt, foreground=color)
+        fl["btn_ok"].configure(text="確定並重新檢查 ▶" if rerun else "確定",
+                               state="normal" if on and not twice else "disabled")
+
+    def _forms_check(self, idxs, on=None):
+        """on=None：有沒勾的就全部勾，否則全部取消。"""
+        fl = self.fl
+        idxs = [i for i in idxs if fl["pages"].get(fl["rows"][i][0])]  # 打不開的不能勾
+        if on is None:
+            on = any(not fl["rows"][i][1] for i in idxs)
+        for i in idxs:
+            fl["rows"][i][1] = on
+            fl["tree"].set(str(i), "chk", "☑" if on else "☐")
+        self._forms_state()
+
+    def _forms_add(self):
+        fl = self.fl
+        rows = fl["rows"]
+        start = rows[-1][0].parent if rows else core.HERE / "需求單掃描"
+        fs = filedialog.askopenfilenames(parent=fl["dlg"], title="加入需求單掃描檔（PDF，可以一次選好幾份）",
+                                         initialdir=str(start), filetypes=[("PDF", "*.pdf")])
+        for f in map(Path, fs or ()):
+            old = next((r for r in rows if r[0] == f), None)
+            if old:
+                old[1] = True
+            else:
+                rows.append([f, True])
+            fl.get("pages", {}).pop(f, None)  # 檔案可能換過內容：頁數重算
+        self._forms_fill()
+
+    def _forms_remove(self):
+        fl = self.fl
+        gone = {int(i) for i in fl["tree"].selection()}
+        fl["rows"] = [r for i, r in enumerate(fl["rows"]) if i not in gone]
+        self._forms_fill()
+
+    def _forms_ok(self):
+        fl = self.fl
+        rerun = bool(self.results) and [p for p, on in fl["rows"] if on] != self._run_forms
+        self._set_form_list(fl["rows"])
+        fl["dlg"].destroy()
+        if rerun:
+            self._restart_flow()
 
     def _toggle_folders(self):
         if self.folder_grid.winfo_ismapped():
@@ -1668,6 +1863,8 @@ class App(tk.Tk):
 
     def _open_folder(self, var):
         p = Path(var.get())
+        if p.is_file():  # 選的是檔案：開它所在的資料夾
+            p = p.parent
         p.mkdir(parents=True, exist_ok=True)
         os.startfile(p)
 
@@ -1693,14 +1890,16 @@ class App(tk.Tk):
         # 資料夾檔案數只在這裡數（換資料夾、回到程式時），步驟面板更新時直接用，不用每次讀磁碟
         self._n_files = {"ledger": len(self._pdfs(self.var_ledger.get())),
                          "reg": len(self._register_files())}
-        for var, lbl in ((self.var_forms, self.lbl_forms_n), (self.var_ledger, self.lbl_ledger_n)):
-            fs = self._pdfs(var.get())
-            if Path(var.get()).is_file():
-                lbl.configure(text=_short_name(fs[0].name) if fs else "不是 PDF", foreground=TEXT if fs else RED)
-            elif var is self.var_forms and not fs:
-                lbl.configure(text="還沒選檔案", foreground=RED)
-            else:
-                lbl.configure(text=f"{len(fs)} 個 PDF", foreground=TEXT if fs else RED)
+        self._sync_forms()
+        fs, n_all = self._form_files(), len(self.form_list)
+        if not fs:
+            self.lbl_forms_n.configure(text="還沒選檔案", foreground=RED)
+        else:
+            more = f"（清單共 {n_all} 份）" if n_all > len(fs) else ""
+            self.lbl_forms_n.configure(text=(_short_name(fs[0].name) if len(fs) == 1 else f"勾了 {len(fs)} 份") + more,
+                                       foreground=TEXT)
+        n = self._n_files["ledger"]
+        self.lbl_ledger_n.configure(text=f"{n} 個 PDF", foreground=TEXT if n else RED)
         self._preload_register()
         if hasattr(self, "panels"):
             self._update_cards()
@@ -1974,12 +2173,13 @@ class App(tk.Tk):
 
     # ---------- 動作
     def start(self, first_round: bool):
-        if not self._pdfs(self.var_forms.get()) and not self._choose_file("forms"):  # 還沒選：直接開選檔視窗
+        self._sync_forms()
+        if not self._form_files() and not self._choose_file("forms"):  # 還沒選：直接開選檔視窗
             return
         if first_round and not self._register_files() \
                 and not self._choose_file("register"):
             return
-        forms = self._pdfs(self.var_forms.get())
+        forms = self._form_files()
         register = self._register_files()
         ledger = [] if first_round else self._pdfs(self.var_ledger.get())
         if not forms or (first_round and not register):
@@ -1987,6 +2187,7 @@ class App(tk.Tk):
         if not first_round and not ledger:
             messagebox.showwarning("缺少殘值處理清冊", "請先從財產系統下載物品殘值處理清冊 PDF，放進「殘值處理清冊」資料夾。")
             return
+        self._run_forms = forms
         self.exit_review()  # 執行中看的是正在辨識的頁
         for tv in (self.tree, self.tree_un, self.tree_self, self.tree_f):
             tv.delete(*tv.get_children())
@@ -2037,9 +2238,12 @@ class App(tk.Tk):
         self._update_chips()
 
     def new_document(self):
-        """「比對新文件」：換一份需求單掃描檔，從第 1 步重新跑（清冊沿用；上一份的標記都已經存檔）。"""
-        if self._running() or not self._choose_file("forms"):
-            return
+        """「比對新文件」：換一份需求單掃描檔，從第 1 步重新跑。之前的留在「選擇需求單」清單裡，可以再勾回來。"""
+        if not self._running() and self._choose_file("forms"):
+            self._restart_flow()
+
+    def _restart_flow(self):
+        """要比對的需求單換了：從第 1 步重新跑（清冊沿用；上一份的標記都已經存檔）。"""
         if self.final and self.dirty:  # 上一份標記過但還沒更新報表：先存好
             self.write_report()
         folder = Path(self.var_ledger.get())
@@ -4779,6 +4983,8 @@ def main():
     app = App()
     if a.forms:
         app.var_forms.set(a.forms)
+        app.form_list = [[p, True] for p, _on in app.form_list]  # 用參數指定資料夾：裡面的全部比對
+        app._refresh_counts_of_inputs()
     if a.ledger:
         app.var_ledger.set(a.ledger)
     if a.register:
