@@ -173,7 +173,7 @@ CROP_MAX_H = 110                # 欄位放大圖最高幾像素
 CROP_SMALL_H = 72               # 空間不夠時（小螢幕、欄位表展開）原圖區的高度
 TABLE_MIN_ROWS = 5              # 欄位表展開時至少看得到幾列
 PREVIEW_MIN_H = 120             # 預覽圖最矮幾像素
-LAYOUT_FILE = "介面設定.json"  # 分隔線位置、資料夾設定有沒有展開
+LAYOUT_FILE = core.LAYOUT_FILE  # 分隔線位置、資料夾設定有沒有展開
 # 欄位表排序：有問題的排前面
 FIELD_ORDER = {DIFF: 0, CHECK: 1, CONFIRMED: 2, FIXED: 2, OK: 3}
 
@@ -458,7 +458,7 @@ class App(tk.Tk):
         self.thread = None
         self.results = {}       # idx -> (row, details)，程式原始判定
         self.raw_pages = {}     # idx -> 尚未辨識完的預覽圖
-        self.ov = core.Overrides(core.HERE / core.OVERRIDE_FILE)
+        self.ov = core.Overrides(core.data_path(core.OVERRIDE_FILE))
         self.final = None       # 完成後的 (ledger, unmatched, self_probs, register)；第一輪 ledger 是 None
         self.first_round = True  # 目前的結果是第一輪檢查還是第二輪比對
         self.copied = False     # 這次第一輪的登錄清單複製過了
@@ -1957,7 +1957,7 @@ class App(tk.Tk):
     # ---------- 版面記憶（分隔線位置）
     def _load_layout(self):
         try:
-            return json.loads((core.HERE / LAYOUT_FILE).read_text(encoding="utf-8"))
+            return json.loads(core.data_path(LAYOUT_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
 
@@ -1966,7 +1966,7 @@ class App(tk.Tk):
             w, h = self.pw.winfo_width(), self.vp.winfo_height()
             if w < 100 or h < 100:  # 視窗還沒排好：只存快捷鍵，分隔線沿用上次
                 data = dict(self._layout, keys=self.keys, gestures=self.gestures)
-                (core.HERE / LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+                core.data_path(LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
                 return
             split = self._split_h if self._in_review else round(self.pw.sash_coord(0)[0] / w, 4)
             data = {"split_h": split,
@@ -1976,7 +1976,7 @@ class App(tk.Tk):
                     "folders_open": bool(self.folder_grid.winfo_ismapped()),
                     "keys": self.keys, "gestures": self.gestures, "inputs": self._layout.get("inputs") or {},
                     "tour_done": bool(self._layout.get("tour_done"))}
-            (core.HERE / LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            core.data_path(LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         except (OSError, tk.TclError):
             pass  # 記不住位置不影響使用
 
@@ -2347,7 +2347,7 @@ class App(tk.Tk):
         self.results.clear()
         self.raw_pages.clear()
         self._problem_pages = set()
-        self.ov = core.Overrides(core.HERE / core.OVERRIDE_FILE)
+        self.ov = core.Overrides(core.data_path(core.OVERRIDE_FILE))
         self.final = None
         self.first_round = first_round
         if first_round:
@@ -3025,7 +3025,9 @@ class App(tk.Tk):
         if not its:
             return
         name = f"標籤_{time.strftime('%Y%m%d_%H%M%S')}.docx"
-        path = filedialog.asksaveasfilename(title="儲存標籤", defaultextension=".docx", initialdir=str(core.HERE),
+        folder = core.HERE / core.REPORT_DIR
+        folder.mkdir(exist_ok=True)
+        path = filedialog.asksaveasfilename(title="儲存標籤", defaultextension=".docx", initialdir=str(folder),
                                             initialfile=name, filetypes=[("Word 文件", "*.docx")])
         if not path:
             return
@@ -5129,6 +5131,7 @@ def main():
             old.rename(new)
         except OSError:
             pass
+    core.tidy_files()  # 舊版散在程式旁的報表、設定收進資料夾
     for d in ("需求單掃描", "殘值處理清冊", "清冊"):  # 第一次使用時建立資料夾
         (core.HERE / d).mkdir(exist_ok=True)
     app = App()

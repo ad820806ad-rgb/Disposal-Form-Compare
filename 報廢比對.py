@@ -813,6 +813,52 @@ def read_forms(path: Path, debug_dir: Path | None) -> list[FormResult]:
 # 下次只辨識剩下的頁；整份做完才合併成 zip、刪掉 .part。辨識失敗的頁不存，下次會重試。
 
 CACHE_DIR = "辨識暫存"
+REPORT_DIR = "報表"       # 第一輪檢查、比對結果的 Excel（v1.4a 以前直接放在程式旁）
+DATA_DIR = "設定與紀錄"   # 人工確認紀錄、介面設定、錯字對照表（v1.4a 以前直接放在程式旁）
+_REPORT_NAME = re.compile(r"(第一輪檢查|比對結果)_\d{8}_\d{6}(\.xlsx|_登錄清單\.txt)")
+
+
+def data_path(name: str) -> Path:
+    """設定、紀錄檔的位置：「設定與紀錄」資料夾。舊版放在程式旁的檔案第一次用到時搬進去；
+    搬不動（例如正開著）就先繼續用舊位置的，標記不會不見，下次再搬。"""
+    new, old = HERE / DATA_DIR / name, HERE / name
+    try:
+        new.parent.mkdir(exist_ok=True)
+        if old.is_file() and not new.exists():
+            os.replace(old, new)
+    except OSError:
+        if old.is_file() and not new.exists():
+            return old
+    return new
+
+
+def tidy_files() -> list[str]:
+    """開程式時把舊版散在程式旁的檔案收進資料夾；只搬程式自己產生的檔名，不刪除、不覆蓋。
+    回傳這次搬不動的檔名（正用 Excel 開著的報表，下次開程式再搬）。"""
+    bad = []
+    for name in (OVERRIDE_FILE, LAYOUT_FILE, TYPO_FILE):
+        old, new = HERE / name, data_path(name)
+        if new != old and old.is_file():  # 兩邊都有（又用舊版跑過）：用資料夾裡的，舊位置的改名留著
+            spare = new.with_name(f"{new.stem}_舊位置_{dt.datetime.now():%Y%m%d_%H%M%S}{new.suffix}")
+            try:
+                os.replace(old, spare)
+            except OSError:
+                pass
+        if old.is_file():
+            bad.append(name)
+    for p in sorted(HERE.iterdir()):
+        if not _REPORT_NAME.fullmatch(p.name) or not p.is_file():
+            continue
+        dest = HERE / REPORT_DIR / p.name
+        try:
+            dest.parent.mkdir(exist_ok=True)
+            if not dest.exists():
+                os.replace(p, dest)
+        except OSError:
+            pass
+        if p.exists():
+            bad.append(p.name)
+    return bad
 CACHE_VERSION = 1
 
 
@@ -1090,7 +1136,7 @@ TEXT_FIELDS = ("名稱", "廠牌", "型式")  # 只有文字欄位會自動更�
 
 
 class Typos:
-    """辨識錯字對照表：{欄位: {辨識結果: 正確值}}，存在程式旁的 錯字對照表.json（可以用記事本改）。
+    """辨識錯字對照表：{欄位: {辨識結果: 正確值}}，存在「設定與紀錄」資料夾的 錯字對照表.json（可以用記事本改）。
 
     使用者把文字欄位標成「無異常」（掃描圖上的字其實是對的，只是辨識錯）時，
     記下「辨識結果 → 清冊（或殘值處理清冊）上的值」；下次辨識出一樣的錯字就自動更正，並在說明寫「已自動更正」。"""
@@ -1132,7 +1178,7 @@ class Typos:
 
 
 def load_typos() -> Typos:
-    return Typos(HERE / TYPO_FILE)
+    return Typos(data_path(TYPO_FILE))
 
 
 def learn_typos(details, typos: Typos | None = None) -> int:
@@ -1779,6 +1825,7 @@ def apply_overrides(rows, details, ov: Overrides | None):
 
 
 OVERRIDE_FILE = "人工確認紀錄.json"
+LAYOUT_FILE = "介面設定.json"
 
 
 # ---------------------------------------------------------------- 登錄系統（給財產系統的書籤）
@@ -2209,7 +2256,9 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
 
 
 def default_report_path(first_round: bool = False) -> Path:
-    return HERE / f"{'第一輪檢查' if first_round else '比對結果'}_{dt.datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    folder = HERE / REPORT_DIR
+    folder.mkdir(exist_ok=True)
+    return folder / f"{'第一輪檢查' if first_round else '比對結果'}_{dt.datetime.now():%Y%m%d_%H%M%S}.xlsx"
 
 
 def collect(paths, default_dir: Path, exts=(".pdf",)):
@@ -2267,7 +2316,7 @@ def main():
               "、".join(f"{f.file} 第{f.page}頁" for f in failed[:10]) + ("…" if len(failed) > 10 else ""))
 
     # 套用之前在介面上做的抽除與人工確認
-    ov = Overrides(HERE / OVERRIDE_FILE)
+    ov = Overrides(data_path(OVERRIDE_FILE))
     forms = expand_forms(forms, ov)  # 一張寫一段分號的拆成每一件
     rows, details = match(forms, ledger, ov, register)
     rows, details = apply_overrides(rows, details, ov)

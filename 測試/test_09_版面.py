@@ -43,7 +43,7 @@ def r1(u):
     vx, vy = app.vp.sash_coord(0)
     u.drag(app.vp, app.vp.winfo_width() // 2, vy + 2, 0, int(app.vp.winfo_height() * 0.60) - vy)
     app._save_layout()  # 關程式時會做的事（_on_close）
-    data = json.loads((core.HERE / u.ui.LAYOUT_FILE).read_text(encoding="utf-8"))
+    data = json.loads((core.HERE / core.DATA_DIR / core.LAYOUT_FILE).read_text(encoding="utf-8"))
     check(data, "關掉時存了版面設定", data)
     u.close()
 

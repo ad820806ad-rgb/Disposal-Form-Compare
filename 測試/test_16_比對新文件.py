@@ -45,7 +45,7 @@ def r2(u):
 def r3(u):
     has(asked[-1], "需求單", "跳出選需求單掃描檔")
     check(app.first_round, "從第一輪檢查開始")
-    eq(len(list(u.w.glob("比對結果_*.xlsx"))), 2, "上一份的報表先更新存好")
+    eq(len(list((u.w / "報表").glob("比對結果_*.xlsx"))), 2, "上一份的報表先更新存好")
     eq(app._view, 0, "步驟面板在第 1 步")
     eq({r[0][0].file for r in app.results.values()}, {"新的一批.pdf"}, "結果是新的那份")
     eq(len(app.results), 3, "3 頁")

@@ -132,7 +132,7 @@ def s3(u):
     eq([(p.name, k) for p, k in app.form_list if k], [("新的一批.pdf", True)], "只勾新的")
     eq(len(app.form_list), 4, "舊的三份還在清單，可以再勾回來")
     section("下次打開記得清單和勾選")
-    saved = json.loads((core.HERE / ui.LAYOUT_FILE).read_text(encoding="utf-8"))["inputs"]
+    saved = json.loads((core.HERE / core.DATA_DIR / core.LAYOUT_FILE).read_text(encoding="utf-8"))["inputs"]
     rows = ui.App._load_form_list(saved)
     eq([(p.name, k) for p, k in rows], [(p.name, k) for p, k in app.form_list], "介面設定讀回來一樣")
     (u.w / "新的一批.pdf").unlink()

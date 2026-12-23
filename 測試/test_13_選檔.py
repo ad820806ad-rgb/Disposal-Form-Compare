@@ -68,7 +68,7 @@ def s1(u):
 
 def s2(u):
     has(app._sc_n[1].cget("text"), "這次的清冊.xlsx，已載入 3 筆", "清冊顯示檔名和筆數")
-    saved = json.loads((core.HERE / ui.LAYOUT_FILE).read_text(encoding="utf-8")).get("inputs", {})
+    saved = json.loads((core.HERE / core.DATA_DIR / core.LAYOUT_FILE).read_text(encoding="utf-8")).get("inputs", {})
     saved = {k: saved[k] for k in ("forms", "register")}
     eq(saved, {"forms": str(other / "這次的需求單.pdf"), "register": str(other / "這次的清冊.xlsx")}, "記在介面設定，下次沿用")
     u.start(True, s3)
