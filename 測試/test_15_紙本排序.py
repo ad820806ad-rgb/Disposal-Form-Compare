@@ -26,6 +26,38 @@ eq(bad, 0, "400 次亂序都排對，輪數正確")
 eq(sorter.suggest_piles(250), 10, "250 張建議 10 堆（3 輪）")
 eq(sorter.suggest_piles(60), 8, "60 張建議 8 堆（2 輪）")
 
+section("一張好幾件、附頁、抽除：一頁算一張紙")
+import 比對介面 as ui  # noqa: E402
+from 共用 import core  # noqa: E402
+
+
+class Fake:
+    _paper_sheets, _paper_order = ui.App._paper_sheets, ui.App._paper_order
+
+
+def order(pages, ledger):
+    """pages：[(頁, 結果, 這一列對到清冊第幾筆或 None, 附頁屬於第幾頁)]，回傳排好後的頁碼、清冊上沒有的頁碼。"""
+    items = [object() for _ in range(ledger)]
+    a = Fake()
+    a.final = (items,)
+    a.results = {}
+    for i, (page, res, k, att) in enumerate(pages):
+        f = core.FormResult("x.pdf", page, ok=res != core.ATTACH, attach_to=att)
+        a.results[i] = ((f, None if k is None else items[k], res, ""), [])
+    scan, target, missing = a._paper_order()
+    no = lambda i: a.results[i][0][0].page  # noqa: E731
+    return [no(i) for i in scan], [no(i) for i in target], sorted(no(i) for i in missing)
+
+
+O, A, X = core.OK, core.ATTACH, core.EXCLUDED
+eq(order([(1, O, 5, 0), (1, O, 6, 0), (2, A, None, 1), (3, O, 0, 0)], 7), ([1, 2, 3], [3, 1, 2], []),
+   "拆成兩件的只算一張；附頁跟在它的需求單後面")
+eq(order([(1, O, 9, 0), (1, O, 1, 0), (2, O, 4, 0)], 10)[1], [1, 2], "好幾件不相鄰：排在清冊上最前面那件的位置")
+eq(order([(1, X, None, 0), (2, A, None, 1), (3, O, 0, 0)], 1), ([3], [3], []), "抽除的需求單和它的附頁都不排")
+eq(order([(1, X, None, 0), (1, O, 0, 0), (2, A, None, 1)], 1)[0], [1, 2], "只抽除其中一件：紙還在，照排")
+eq(order([(1, A, None, 0), (2, core.DIFF, None, 0), (3, A, None, 2), (4, O, 0, 0)], 1), ([1, 2, 3, 4], [4, 1, 2, 3], [1, 2, 3]),
+   "清冊上沒有的（連附頁）排最後")
+
 u = UI("15_紙本排序", forms=(FORMS_PDF, HARD_PDF))
 app = u.app
 
@@ -44,7 +76,7 @@ def r2(u):
     ps = app.ps
     scan, target = ps["scan"], ps["target"]
     eq(len(scan), 6, "6 張")
-    check(ps["missing"] >= 1, "有清冊上沒有的頁（排最後）", ps["missing"])
+    check(len(ps["missing"]) >= 1, "有清冊上沒有的頁（排最後）", ps["missing"])
     ps["var_k"].set(2)
     app._ps_hint()
     has(ps["lbl_hint"].cget("text"), "發 3 輪", "2 堆、6 張 → 3 輪")

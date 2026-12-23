@@ -112,7 +112,7 @@ class Soft:
         return max(1, int(round(v * self.sc)))
 
     def keep(self, im):
-        ph = ImageTk.PhotoImage(im)
+        ph = ImageTk.PhotoImage(im, master=self.root)  # 指定屬於哪個視窗（不然會建到 Tk 的預設視窗，開第二個視窗時找不到圖）
         self.imgs.append(ph)
         return ph
 

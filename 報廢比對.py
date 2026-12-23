@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import copy
 import datetime as dt
 import difflib
 import hashlib
@@ -493,6 +494,12 @@ class FormResult:
     ocr_key: str = ""                            # 辨識當下的編號-分號；人工更正後仍用它識別這一頁
     orig: dict = field(default_factory=dict)     # 人工更正過的欄位 -> (原辨識值, 原落選值)
     locked: bool = False                         # 編號、分號經人工確認（更正視窗按了確定）：比對時不猜別的編號
+    manual: bool = False                         # 沒讀到編號或分號的頁，使用者在更正視窗自己輸入了（比對時當成有讀到）
+    part: tuple = ()                             # 一張寫一段分號（0000001-0000009）拆成好幾件時：(第幾件, 共幾件)
+    range_sub: str = ""                          # 拆開前紙本上寫的那一段分號
+    parent_sig: str = ""                         # 拆開前那一頁的識別碼（改整段分號時，更正紀錄存在這裡）
+    parent_locked: bool = False                  # 整段分號經人工確認過：每一件都不猜別的編號
+    attach_to: int = 0                           # 附頁：屬於同一個檔案的第幾頁需求單（0＝前面沒有）
     error: str = ""                              # 辨識這頁時發生錯誤（這頁標成需確認，其他頁照常辨識；不存進暫存，下次重試）
 
     @property
@@ -807,7 +814,7 @@ def _part_dir(key: str) -> Path:
 def _page_meta(f: FormResult) -> dict:
     values = {**f.values, **{k: v for k, (v, _a) in f.orig.items()}}  # 存原辨識值（人工更正另存在人工確認紀錄）
     alts = {**f.alts, **{k: a for k, (_v, a) in f.orig.items() if a}}
-    return dict(page=f.page, ok=f.ok, values=values, alts=alts, boxes=f.boxes,
+    return dict(page=f.page, ok=f.ok and not f.manual, values=values, alts=alts, boxes=f.boxes,
                 scale=f.scale, note=f.note, ocr_key=f.ocr_key)
 
 
@@ -935,8 +942,9 @@ FIXED = "已修改"          # 需求單確實有錯，使用者已在紙本上�
 EXCLUDED = "已抽除"       # 誤放進來、已抽出的需求單：不列入比對與統計
 NOTREG = "無法登錄"       # 系統登錄不了（多半之前已報廢過）：不列入比對，殘值處理清冊上也不會有
 REDUCED = "已減損"        # 清冊上資料狀態是「已減損」：已經報廢過，不用登錄系統（第 3 步查當時單號）
-SKIPPED = (EXCLUDED, NOTREG, REDUCED)
-RANK = {EXCLUDED: -1, NOTREG: -1, REDUCED: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
+ATTACH = "附頁"           # 需求單後面的照片、附件、印到第二頁的那張：歸到前一張需求單，不列入比對
+SKIPPED = (EXCLUDED, NOTREG, REDUCED, ATTACH)
+RANK = {EXCLUDED: -1, NOTREG: -1, REDUCED: -1, ATTACH: -1, OK: 0, CONFIRMED: 1, FIXED: 1, CHECK: 2, DIFF: 3}
 STATUSES = (OK, CONFIRMED, FIXED, CHECK, DIFF)
 
 
@@ -1173,7 +1181,10 @@ class Matcher:
         note = []
         if f.mkey in seen:
             note.append(f"與 {seen[f.mkey]} 的編號重複")
-        seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+        seen.setdefault(f.mkey, f"{f.file} {page_text(f)}")
+        if not cand and ambiguous_subs(f.values.get("分號")):
+            f.base = CHECK
+            return (f, None, CHECK, AMBIGUOUS_MSG.format(s=f.values.get("分號", "").strip()))
         if not cand:
             msg = (f"殘值處理清冊上沒有 {f.key}：已登錄，卻不在殘值處理清冊裡（漏掉了？）" if registered else
                    f"殘值處理清冊上沒有 {f.key}，第 2 步也沒有登錄成功的紀錄：請確認有沒有登錄")
@@ -1231,6 +1242,9 @@ class Matcher:
                 if reg is not None:
                     note.append(f"編號辨識不穩定（{f.key} 或 {a}-{b}），已依 {a}-{b} 比對，請看圖確認")
                     break
+        if reg is None and ambiguous_subs(f.values.get("分號")):
+            f.base = CHECK
+            return (f, None, CHECK, AMBIGUOUS_MSG.format(s=f.values.get("分號", "").strip()))
         if reg is None:
             msg = f"清冊中找不到此編號 {f.key}（編號、分號可能寫錯，或已不在清冊中）"
             # 同一編號下，名稱、單價、購置日期都相符的其他分號 → 分號多半寫錯
@@ -1244,7 +1258,7 @@ class Matcher:
             return (f, None, DIFF, msg)
         if f.mkey in self.seen:
             note.append(f"與 {self.seen[f.mkey]} 的需求單編號重複")
-        self.seen.setdefault(f.mkey, f"{f.file} 第{f.page}頁")
+        self.seen.setdefault(f.mkey, f"{f.file} {page_text(f)}")
         worst = CHECK if note else OK
         if is_reduced_status(reg.status):
             f.base = REDUCED
@@ -1275,7 +1289,8 @@ class Matcher:
             if fname not in f.values:
                 res, why = CHECK, "需求單上找不到此欄位"
             if fname in f.orig:
-                why = "；".join(x for x in (why, f"已人工更正，原辨識「{f.orig[fname][0]}」") if x)
+                was = f.orig[fname][0]
+                why = "；".join(x for x in (why, f"已人工更正，原辨識「{was}」" if was else "已人工輸入（需求單上沒讀到）") if x)
             elif f.locked and fname in ("編號", "分號"):
                 why = "；".join(x for x in (why, "已人工確認") if x)
             details.append((f, item, fname, fv, lv, res, why, rv))
@@ -1294,6 +1309,28 @@ def excluded_row(f):
     return (f, None, EXCLUDED, "已抽除，不列入比對")
 
 
+def looks_attach(f) -> bool:
+    """看起來是附頁：編號、分號都沒讀到，其他欄位也幾乎沒有（照片、附件，或印到第二頁的那張）。
+    有讀到編號或分號的（多半是掃描不清楚的需求單）不算，留給使用者更正。"""
+    return not f.ok and "編號" not in f.values and "分號" not in f.values and len(f.values) <= 3
+
+
+def attach_row(f, auto: bool):
+    whose = f"第{f.attach_to}頁的附頁" if f.attach_to else "附頁（同一個檔案前面沒有需求單，請確認）"
+    return (f, None, ATTACH, whose + "，不列入比對" + ("（自動判斷：這頁沒有需求單表格）" if auto else ""))
+
+
+def assign_attachments(forms, ov: "Overrides | None"):
+    """依頁序把附頁歸到同一個檔案前一張需求單（拆開的每一件算同一張）。"""
+    last = {}
+    for f in forms:
+        if ov is not None and ov.is_attach(f):
+            f.attach_to = last.get(f.file, 0)
+        else:
+            f.attach_to = 0
+            last[f.file] = f.page
+
+
 def notreg_row(f, reason=""):
     return (f, None, NOTREG, f"系統無法登錄{'（' + reason + '）' if reason else ''}，不列入比對")
 
@@ -1308,12 +1345,127 @@ def reduced_row(f, reg=None):
     return (f, None, REDUCED, "清冊上資料狀態為「已減損」：已經報廢過，不用登錄系統；第 3 步查當時的殘值處理清冊單號")
 
 
+RANGE_MAX = 300  # 一張需求單最多拆幾件（超過多半是辨識錯，不拆）
+
+
+_SUB_SEP = r"[、,;.丶及和]"  # 好幾段分號之間的分隔（全形，，；．先經 NFKC 轉成半形）
+SUB_WIDTH = 7  # 系統裡的分號是 7 位數（0000123）
+
+
+def _merged_range(raw: str):
+    """兩個分號中間的符號整個沒讀到（0 0 0 01 2 3 0000124、0000123 0000124）→ (起號, 迄號)。
+    沒讀到的可能是「-」也可能是「、」（0000123、0000125 和 0000123-0000125 讀起來一模一樣，
+    猜成一段會多出 0000124），所以只有兩個號碼剛好連號（「-」和「、」結果一樣）才拆；
+    其他的回傳 None，畫面提示用更正自己填。必須剛好兩個完整的 7 位數、第 7 位和第 8 位之間有空白或其他字。"""
+    pos = [i for i, ch in enumerate(raw) if ch in "0123456789OoQDIl|"]
+    if len(pos) != 2 * SUB_WIDTH or pos[SUB_WIDTH] - pos[SUB_WIDTH - 1] < 2:
+        return None
+    d = norm_code("".join(raw[i] for i in pos))
+    if not d.isdigit() or int(d[SUB_WIDTH:]) != int(d[:SUB_WIDTH]) + 1:
+        return None
+    return d[:SUB_WIDTH], d[SUB_WIDTH:]
+
+
+def sub_range(s) -> list[str] | None:
+    """分號寫一段或好幾段 → 每一件的分號，補零照第一個號碼的位數。可以寫：
+    0000001-0000009、0000001~0000009、1至9、迄號只寫後幾位（0000001-9），
+    或連號、跳號混在一起（0000001-0000003、0000005、0000007-9）；後面的號碼只寫後幾位時用第一個號碼補齊。
+    只有一個分號、或看起來是辨識錯（迄號比起號小、000-0123、有分號 0、超過 RANGE_MAX 件）就回傳 None。"""
+    t = unicodedata.normalize("NFKC", re.sub(r"[至到]", "-", str(s or "")))
+    t = re.sub(r"(?<=\d)\s*[一ㄧ]\s*(?=\d)", "-", t)  # 「-」常被讀成「一」，前後還有空白（0000123 一 0000124）
+    parts = [x for x in re.split(_SUB_SEP, t) if x.strip()]
+    segs = []
+    for x in parts:
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", norm_code(x))
+        if not m:
+            return None
+        seg = (m.group(1), m.group(2))
+        if seg[1] is None and len(seg[0]) > SUB_WIDTH:  # 超過 7 位數：多半是「-」沒讀到，兩個分號黏在一起
+            seg = _merged_range(x)
+            if seg is None:
+                return None  # 分不出來就不拆（一列，可以用更正自己填）
+        segs.append(seg)
+    if not segs or (len(segs) == 1 and segs[0][1] is None):
+        return None  # 只有一個分號
+    base = segs[0][0]
+
+    def full(x, ref):  # 只寫後幾位：前面用 ref 補齊（0000001-9 → 0000009）
+        return ref[:len(ref) - len(x)] + x if len(x) < len(ref) else x
+
+    nums = []
+    for a, b in segs:
+        a = full(a, base)
+        if b is None:
+            nums.append(int(a))
+            continue
+        if len(b) > len(a) and a.startswith("0"):
+            return None  # 例如 000-0123：多半是分號中間多讀到一個「-」
+        lo, hi = int(a), int(full(b, a))
+        if hi <= lo:
+            return None
+        nums += range(lo, hi + 1)
+        if len(nums) > RANGE_MAX:
+            return None
+    nums = list(dict.fromkeys(nums))  # 重複的只算一次
+    if len(nums) < 2 or len(nums) > RANGE_MAX or 0 in nums:
+        return None
+    w = len(base) if base.startswith("0") else 0
+    return [str(n).zfill(w) for n in nums]
+
+
+def ambiguous_subs(s) -> bool:
+    """分號讀到好幾個號碼黏在一起（例如 0000123 0000124 0000126：「-」和「、」都沒讀到），分不出怎麼拆。"""
+    return sub_range(s) is None and len(re.sub(r"\D", "", norm_code(s))) > SUB_WIDTH
+
+
+AMBIGUOUS_MSG = ("分號讀到好幾個號碼（{s}），中間的「-」或「、」沒讀到，分不出是一段還是跳號："
+                 "請按「更正編號／分號」照紙本填（例如 0000123-0000124、0000126），會拆成每一件一列")
+
+
+def split_form(f: FormResult) -> list[FormResult]:
+    """一張需求單寫一段分號 → 拆成每一件一個 FormResult（共用掃描圖；名稱、單價、日期每一件都一樣）。
+    不是一段就回傳 [f]。拆開後每一件各自比對、各自標記（識別碼用編號＋那一件的分號）。"""
+    if not f.ok:
+        return [f]
+    subs = sub_range(f.values.get("分號"))
+    if not subs:
+        return [f]
+    out = []
+    for k, s in enumerate(subs, 1):
+        c = copy.copy(f)
+        c.values = {**f.values, "分號": s}
+        c.alts = {fn: a for fn, a in f.alts.items() if fn != "分號"}
+        c.orig, c.manual, c.locked = {}, False, f.locked
+        c.part, c.range_sub = (k, len(subs)), f.values.get("分號", "")
+        c.parent_sig, c.parent_locked = Overrides.excl_sig(f), f.locked
+        c.ocr_key = f"{norm_code(c.values.get('編號'))}-{norm_code(s)}"
+        out.append(c)
+    return out
+
+
+def expand_forms(forms, ov: "Overrides | None" = None) -> list[FormResult]:
+    """辨識好的頁 → 比對用的每一件（先套整頁的人工更正，例如改了整段分號，再拆）。"""
+    out = []
+    for f in forms:
+        if ov is not None:
+            ov.apply_correction(f)
+        out += split_form(f)
+    return out
+
+
+def page_text(f) -> str:
+    """「第3頁」；一張拆成好幾件時「第3頁（2/9）」。"""
+    return f"第{f.page}頁" + (f"（{f.part[0]}/{f.part[1]}）" if f.part else "")
+
+
 def skip_row(f, ov: "Overrides | None"):
     """抽除或標記無法登錄的頁面回傳對應的 row；要比對的回傳 None。"""
     if ov is None:
         return None
     if ov.is_excluded(f):
         return excluded_row(f)
+    if ov.is_attach(f):
+        return attach_row(f, ov.attach_flag(f) is None)
     if ov.is_notreg(f):
         return notreg_row(f, ov.notreg_reason(f))
     return None
@@ -1325,6 +1477,10 @@ def match(forms: list[FormResult], ledger: list[LedgerItem] | None, ov: "Overrid
     抽除、無法登錄的頁面不參與比對（也不會佔用殘值處理清冊品項）；人工更正的編號、分號會先套用。"""
     for it in ledger or []:
         it.matched_by = []
+    if ov is not None:
+        for f in forms:
+            ov.apply_correction(f)  # 先套更正（輸入了編號的頁就不是附頁），再決定附頁屬於哪一張
+    assign_attachments(forms, ov)
     m = Matcher(ledger, register, ov=ov)
     rows, details = [], []
     for f in forms:
@@ -1355,6 +1511,7 @@ class Overrides:
         self.pages, self.fields, self.excluded, self.fixed = {}, {}, {}, {}
         self.notreg, self.keys, self.registered = {}, {}, {}
         self.docs = {}  # 已減損頁查到的當時單號（無法登錄的存在 notreg 裡）
+        self.attach = {}  # 人工設為附頁（on=True）或不是附頁（on=False）；沒紀錄的照自動判斷
         if path and path.exists():
             try:
                 d = json.loads(path.read_text("utf-8"))
@@ -1363,6 +1520,7 @@ class Overrides:
                 self.notreg, self.keys = d.get("notreg", {}), d.get("keys", {})
                 self.registered = d.get("registered", {})
                 self.docs = d.get("docs", {})
+                self.attach = d.get("attach", {})
             except (ValueError, OSError):
                 pass
 
@@ -1427,8 +1585,9 @@ class Overrides:
     def correction(self, f) -> dict:
         return self.keys.get(self.excl_sig(f), {})
 
-    def set_correction(self, f, values: dict | None):
-        sig = self.excl_sig(f)
+    def set_correction(self, f, values: dict | None, sig: str | None = None):
+        """sig：直接指定識別碼（例如一段分號拆開的頁，改整段時存在拆開前那一頁）。"""
+        sig = sig or self.excl_sig(f)
         values = {k: v.strip() for k, v in (values or {}).items() if v and v.strip()}
         if values:
             self.keys[sig] = values
@@ -1444,10 +1603,21 @@ class Overrides:
                 f.alts[fname] = alts
         f.orig = {}
         f.locked = False
+        if f.manual:  # 先回到「沒讀到編號」的狀態
+            f.ok = f.manual = False
         if not f.ok:
+            # 沒讀到編號或分號的頁：使用者自己輸入了編號和分號，就照它比對（其他沒讀到的欄位會是需確認）
+            corr = self.correction(f)
+            if norm_code(corr.get("編號")) and norm_code(corr.get("分號")):
+                f.ok = f.manual = f.locked = True
+                for fname, v in corr.items():
+                    if norm_code(v) != norm_code(f.values.get(fname)):  # 讀得到、沒改的不算更正
+                        f.orig[fname] = (f.values.get(fname, ""), f.alts.pop(fname, []))
+                        f.values[fname] = v
             return
         corr = self.correction(f)
-        f.locked = bool(corr)  # 有紀錄＝使用者在更正視窗按過確定（值和辨識的一樣也算：確認這就是正確的編號）
+        # 有紀錄＝使用者在更正視窗按過確定（值和辨識的一樣也算：確認這就是正確的編號）；拆開的每一件看整段有沒有確認過
+        f.locked = bool(corr) or f.parent_locked
         for fname, v in corr.items():
             if norm_code(v) != norm_code(f.values.get(fname)):
                 f.orig[fname] = (f.values.get(fname, ""), f.alts.pop(fname, []))
@@ -1463,11 +1633,29 @@ class Overrides:
     def set_fixed(self, f, on: bool):
         self._set(self.fixed, self.excl_sig(f), on)
 
+    # 附頁：自動判斷（looks_attach），使用者可以改（設為附頁／不是附頁）
+    def attach_flag(self, f):
+        v = self.attach.get(self.excl_sig(f))
+        return v.get("on") if isinstance(v, dict) else None
+
+    def is_attach(self, f):
+        flag = self.attach_flag(f)
+        return looks_attach(f) if flag is None else bool(flag)
+
+    def set_attach(self, f, on: bool):
+        sig = self.excl_sig(f)
+        if on == looks_attach(f):
+            self.attach.pop(sig, None)  # 和自動判斷一樣就不用記
+        else:
+            self.attach[sig] = {"on": on, "time": dt.datetime.now().strftime("%Y-%m-%d %H:%M")}
+        self.save()
+
     # 抽除：以檔名＋頁碼＋辨識到的編號識別（不含比對結果，抽除後重新比對也不會失效；
     # 用辨識當下的編號，人工更正編號後也不會失效）
     @staticmethod
     def excl_sig(f):
-        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok else ''}"
+        # 沒讀到編號、使用者自己輸入的頁（manual）仍用「沒讀到」識別，輸入前後的紀錄才對得上
+        return f"{f.file}|{f.page}|{(f.ocr_key or f.key) if f.ok and not f.manual else ''}"
 
     def is_excluded(self, f):
         return self.excl_sig(f) in self.excluded
@@ -1527,7 +1715,8 @@ class Overrides:
         if self.path and not getattr(self, "_hold", 0):
             self.path.write_text(json.dumps({"pages": self.pages, "fields": self.fields, "excluded": self.excluded,
                                              "fixed": self.fixed, "notreg": self.notreg, "keys": self.keys,
-                                             "registered": self.registered, "docs": self.docs},
+                                             "registered": self.registered, "docs": self.docs,
+                                             "attach": self.attach},
                                             ensure_ascii=False, indent=1), "utf-8")
 
 
@@ -1629,7 +1818,7 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
         if k in seen:
             skipped.append((row, f"和 {seen[k]} 重複，只列一次"))
             continue
-        seen[k] = f"{f.file} 第{f.page}頁"
+        seen[k] = f"{f.file} {page_text(f)}"
         by_id.setdefault(k[0], []).append(k[1])
         included.append(row)
         if reg is not None:
@@ -1807,6 +1996,7 @@ FILL = {
     CONFIRMED: PatternFill("solid", fgColor="E2F0D9"),  # 與「一致」同為綠色
     FIXED: PatternFill("solid", fgColor="E2F0D9"),
     EXCLUDED: PatternFill("solid", fgColor="E7E6E6"),
+    ATTACH: PatternFill("solid", fgColor="EDEBE6"),
     NOTREG: PatternFill("solid", fgColor="E4DFEC"),
     REDUCED: PatternFill("solid", fgColor="DDEFF0"),
 }
@@ -1854,7 +2044,7 @@ def _notreg_sheets(wb, notreg, ov):
             g["notes"].append(note)
         if f.ok:
             g["subs"].setdefault(norm_code(f.values.get("編號")), []).append(_sub(f.values.get("分號")))
-        g["pages"].append(f"{f.file} 第{f.page}頁")
+        g["pages"].append(f"{f.file} {page_text(f)}")
     ws2 = _sheet(wb, "無法登錄（依單號）", ["當時殘值處理清冊單號", "當時案名", "當時入帳日期", "頁數", "編號 分號", "需求單", "說明"],
                  [22, 30, 14, 6, 40, 40, 30])
     for k in sorted(groups):
@@ -1899,12 +2089,14 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
     ws0 = wb.active
     ws0.title = "總覽"
     excluded = [r for r in rows if r[2] == EXCLUDED]
+    attached = [r for r in rows if r[2] == ATTACH]
     notreg = [r for r in rows if r[2] in (NOTREG, REDUCED)]  # 「無法登錄」工作表也列已減損的（一起查當時單號）
     n_red = sum(1 for r in rows if r[2] == REDUCED)
     rows = [r for r in rows if r[2] not in SKIPPED]
     cnt = {k: sum(1 for r in rows if r[2] == k) for k in STATUSES}
     unmatched = [it for it in ledger if not it.matched_by]
-    extra = "、".join(s for s in (f"{len(excluded)} 頁已抽除" if excluded else "",
+    extra = "、".join(s for s in (f"{len(attached)} 頁附頁" if attached else "",
+                                  f"{len(excluded)} 頁已抽除" if excluded else "",
                                   f"{len(notreg) - n_red} 頁系統無法登錄" if len(notreg) - n_red else "",
                                   f"{n_red} 頁清冊上已減損" if n_red else "") if s)
     summary = [  # (標題, 值, 底色)
@@ -1990,6 +2182,12 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
         if notreg:
             _notreg_sheets(wb, notreg, ov)
 
+        if attached:
+            ws7 = _sheet(wb, "附頁", ["掃描檔", "頁", "屬於第幾頁的需求單", "說明"], [26, 5, 18, 60])
+            for f, _item, _res, note in attached:
+                ws7.append([f.file, f.page, f.attach_to or "", note])
+                ws7.cell(ws7.max_row, 4).fill = FILL[ATTACH]
+
         if excluded:
             ws5 = _sheet(wb, "已抽除", ["掃描檔", "頁", "編號-分號(辨識)", "抽除時間", "說明"], [26, 5, 24, 18, 40])
             for f, _item, _res, note in excluded:
@@ -2062,6 +2260,7 @@ def main():
 
     # 套用之前在介面上做的抽除與人工確認
     ov = Overrides(HERE / OVERRIDE_FILE)
+    forms = expand_forms(forms, ov)  # 一張寫一段分號的拆成每一件
     rows, details = match(forms, ledger, ov, register)
     rows, details = apply_overrides(rows, details, ov)
     self_probs = ledger_self_check(ledger or [])
@@ -2070,7 +2269,7 @@ def main():
 
     cnt = {k: sum(1 for r in rows if r[2] == k) for k in (*STATUSES, *SKIPPED)}
     print(f"\n完成：一致 {cnt[OK]}、不一致 {cnt[DIFF]}、需確認 {cnt[CHECK]}、已人工確認 {cnt[CONFIRMED]}、"
-          f"已修改 {cnt[FIXED]}、無法登錄 {cnt[NOTREG]}、已抽除 {cnt[EXCLUDED]}" +
+          f"已修改 {cnt[FIXED]}、無法登錄 {cnt[NOTREG]}、已抽除 {cnt[EXCLUDED]}、附頁 {cnt[ATTACH]}" +
           ("" if a.first else f"；殘值處理清冊未對應 {sum(1 for it in ledger if not it.matched_by)} 筆"))
     print(f"報表：{out}")
     if a.first:

@@ -36,8 +36,8 @@ import 列印 as printing
 
 VERSION = "1.4"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
-OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED = (
-    core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED)
+OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED, ATTACH = (
+    core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED, core.ATTACH)
 SKIPPED = core.SKIPPED
 ALL = (*core.STATUSES, *SKIPPED)
 # 霧藍柔和極簡配色（柔和主題.py）：灰藍底、白色圓角卡片、主色藍只用在主要按鈕與目前位置，其他顏色只表示狀態
@@ -56,10 +56,10 @@ GREEN_DOT = _P["ok_box"]
 LINE = "#C9D2DE"         # 步驟之間的線、未完成的圓圈
 # 已確認無誤、已修改和「一致」同樣用綠色，畫面比較單純；文字仍會標示狀態，前面加符號（不只靠顏色分辨）
 FG = {OK: GREEN, DIFF: RED, CHECK: ORANGE, CONFIRMED: GREEN, FIXED: GREEN, EXCLUDED: "#566170", NOTREG: PURPLE,
-      REDUCED: "#2C6670"}
+      REDUCED: "#2C6670", ATTACH: "#6B6355"}
 BG = {OK: _P["ok_bg"], DIFF: _P["bad_bg"], CHECK: _P["chk_bg"], CONFIRMED: _P["ok_bg"], FIXED: _P["ok_bg"],
-      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", REDUCED: "#DDEFF0", "running": "#E6EDFB"}
-SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", REDUCED: "⊖",
+      EXCLUDED: "#E8ECF1", NOTREG: "#F1E8F7", REDUCED: "#DDEFF0", ATTACH: "#EEEBE4", "running": "#E6EDFB"}
+SYM = {OK: "✓", DIFF: "✕", CHECK: "?", CONFIRMED: "✓", FIXED: "✓", EXCLUDED: "—", NOTREG: "⊘", REDUCED: "⊖", ATTACH: "↳",
        "running": "…"}
 
 
@@ -168,6 +168,9 @@ class _Multi:
 MIN_ZOOM, MAX_ZOOM = 0.5, 4.0   # 預覽圖 Ctrl+滾輪縮放範圍（相對符合寬度）
 MAX_PREVIEW_PX = 4400           # 放大後預覽圖最寬幾像素（太大會慢）
 CROP_MAX_H = 110                # 欄位放大圖最高幾像素
+CROP_SMALL_H = 72               # 空間不夠時（小螢幕、欄位表展開）原圖區的高度
+TABLE_MIN_ROWS = 5              # 欄位表展開時至少看得到幾列
+PREVIEW_MIN_H = 120             # 預覽圖最矮幾像素
 LAYOUT_FILE = "介面設定.json"  # 分隔線位置、資料夾設定有沒有展開
 # 欄位表排序：有問題的排前面
 FIELD_ORDER = {DIFF: 0, CHECK: 1, CONFIRMED: 2, FIXED: 2, OK: 3}
@@ -362,12 +365,26 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
 
         matcher = core.Matcher(ledger, register, ov=ov)
 
-        def finish(idx, f):
-            ov.apply_correction(f)
-            row, det = core.skip_row(f, ov), []
-            if row is None:
-                row, det = matcher.check(f)
-            q.put(("page_done", idx, row, det))
+        last_main = {}  # 每個檔案前一張需求單的頁碼（附頁歸到這一張）
+
+        def finish(idx, f, name, pno):
+            """比對一頁；分號寫一段的拆成每一件，各佔清單一列。回傳這頁佔了幾列。"""
+            kids = core.expand_forms([f], ov)
+            if ov is not None and all(ov.is_attach(c) for c in kids):
+                for c in kids:
+                    c.attach_to = last_main.get(c.file, 0)
+            else:
+                last_main[f.file] = f.page
+            for k, c in enumerate(kids):
+                if k:  # 第 2 件起：清單多一列（共用這頁的掃描圖）
+                    page_start(idx + k, name, pno, f.preview)
+                if c is not f:
+                    ov.apply_correction(c)  # 某一件自己的更正
+                row, det = core.skip_row(c, ov), []
+                if row is None:
+                    row, det = matcher.check(c)
+                q.put(("page_done", idx + k, row, det, k == len(kids) - 1))  # 最後一件才算完成一頁
+            return len(kids)
 
         started = set()  # 已經送過 page_start 的 idx
 
@@ -383,14 +400,12 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
                         q.put(("stopped",))
                         return
                     page_start(idx, p.name, f.page, f.preview)
-                    finish(idx, f)
-                    idx += 1
+                    idx += finish(idx, f, p.name, f.page)
                 continue
             if doc is None:  # 檔案打不開
                 f = core.failed_page(p.name, 1, f"檔案打不開：{err}")
                 page_start(idx, p.name, 1, None)
-                finish(idx, f)
-                idx += 1
+                idx += finish(idx, f, p.name, 1)
                 continue
             results = []
             for pno in range(1, doc.page_count + 1):
@@ -409,8 +424,7 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
                         page_start(idx, p.name, pno, f.preview)
                     core.save_page_cache(key, f)
                 results.append(f)
-                finish(idx, f)
-                idx += 1
+                idx += finish(idx, f, p.name, pno)
             core.save_cached_forms(p, results, key)
 
         unmatched = [it for it in (ledger or []) if not it.matched_by]
@@ -780,7 +794,7 @@ class App(tk.Tk):
         Tooltip(self.lbl_round, lambda: ("第一輪檢查：需求單和清冊比對" if self.first_round else "第二輪比對：殘值處理清冊和已登錄的品項比對（名稱、單價、日期和清冊比，次要）")
                 if self.lbl_round.cget("text") else "")
         self.chips = {}
-        for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, EXCLUDED):
+        for key in (OK, DIFF, CHECK, CONFIRMED, FIXED, REDUCED, NOTREG, ATTACH, EXCLUDED):
             c = ttk.Label(line, text="", style=self._chip_style[key][0], cursor="hand2")
             c.pack(side="left", padx=(0, 6))
             c.bind("<Button-1>", lambda e, k=key: self.set_filter(k))
@@ -842,7 +856,7 @@ class App(tk.Tk):
         self.tree.bind("<Button-3>", self._page_menu)
         self.tree.bind("<Control-a>", self._select_all_pages)
         self.tree.bind("<Control-A>", self._select_all_pages)
-        for k in (*core.STATUSES, NOTREG, REDUCED, "running"):
+        for k in (*core.STATUSES, NOTREG, REDUCED, ATTACH, "running"):
             self.tree.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG.get(k, TEXT2))
         self.tree.tag_configure(EXCLUDED, background=BG[EXCLUDED], foreground=FG[EXCLUDED],
                                 font=(UI_FONT, 10, "overstrike"))  # 劃除線
@@ -855,6 +869,7 @@ class App(tk.Tk):
         self.menu.add_command(label="✖ 無法登錄", command=self.toggle_notreg)
         self.menu.add_command(label="⊘ 抽除此頁", command=self.toggle_exclude)
         self.menu.add_command(label="✓ 已登錄", command=self.toggle_registered)
+        self.menu.add_command(label="↳ 設為附頁", command=self.toggle_attach)
 
         f2 = ttk.Frame(left)
         left.add(f2, text="殘值處理清冊未對應")  # 殘值處理清冊的兩個分頁只在第 3、4 步顯示（_update_cards）
@@ -980,13 +995,18 @@ class App(tk.Tk):
         self.btn_registered = ttk.Button(r2, text="✓ 已登錄", command=self.toggle_registered, state="disabled", style="Act.TButton")
         self.btn_registered.pack(side="left", padx=(4, 0))
         Tooltip(self.btn_registered, "這張已經登錄進系統了（例如貼回登錄結果之前就登錄過）：\n之後複製登錄清單不再列入，再登錄失敗也不會被標成無法登錄")
-        self.btn_exclude = ttk.Button(r2, text="⊘ 抽除此頁", command=self.toggle_exclude, state="disabled", style="Act.TButton")
+        self.btn_attach = ttk.Button(r1, text="↳ 設為附頁", command=self.toggle_attach, state="disabled", style="Act.TButton")
+        self.btn_attach.pack(side="left", padx=(4, 0))
+        Tooltip(self.btn_attach, "照片、附件、印到第二頁的那張：歸到前一張需求單，不列入比對。\n"
+                                 "沒有需求單表格的頁會自動判成附頁；判錯了再按一次「不是附頁」")
+        self.btn_exclude = ttk.Button(r1, text="⊘ 抽除此頁", command=self.toggle_exclude, state="disabled", style="Act.TButton")
         self.btn_exclude.pack(side="left", padx=(4, 0))
-        # 底部只放現在能按的按鈕；取消標記、抽除／恢復比較少用，只放在右鍵選單（按鈕留著給狀態判斷）
+        # 底部只放現在能按的按鈕；取消標記比較少用，只放在右鍵選單（按鈕留著給狀態判斷）
         self._act_rows = ((r1, (self.btn_mark_field, self.btn_mark_page)),
                           (r2, (self.btn_fixed, self.btn_correct, self.btn_notreg, self.btn_registered)))
+        # 整張紙的處理（附頁、抽除）放第一排右邊（第二排放不下）
+        self._act_right = {r1: (self.btn_attach, self.btn_exclude)}
         self.btn_unmark.pack_forget()
-        self.btn_exclude.pack_forget()
         # 選取欄位時，在欄位表上方顯示該欄位的原始解析度掃描圖（比預覽圖清楚）
         # 選取的欄位：左半邊是放大的掃描原圖，右半邊是和清冊（第二輪還有殘值處理清冊）的對照，各佔一半
         # 高度固定（不隨欄位內容變），換欄位、換頁時預覽圖才不會上下跳；文字太長就截斷，滑鼠停著看完整內容
@@ -1038,8 +1058,10 @@ class App(tk.Tk):
             self.tree_f.tag_configure(k, background=ROW_BG[k], foreground=ROW_FG[k])
         self.tree_f.bind("<<TreeviewSelect>>", self._on_select_field)
         self._fields_open = bool(self._layout.get("fields_open", False))
+        self._crop_level = 0  # 欄位表展開、空間不夠時：0 原圖對照正常、1 原圖改矮、2 先收起原圖對照
         self._apply_fields_open()
         self.vp.bind("<Configure>", lambda e: self._fit_details_soon(), add="+")
+        self.vp.bind("<ButtonRelease-1>", self._remember_open_split, add="+")  # 自己拖分隔線：記住想要的位置
         self._show_placeholder()
         self._build_start_card()
         self._update_cards()
@@ -1282,6 +1304,7 @@ class App(tk.Tk):
         else:
             self.folder_grid.pack(fill="x", after=self._fold_row)
             self.btn_folders.configure(text="資料夾 ▴")
+        self.after_idle(self._adapt)  # 展開時下面空間變少：小步驟說明先收起來
 
     def _build_review(self):
         """審核模式右邊的面板：一次一頁，主要動作做大按鈕＋快速鍵，做完自動跳下一筆。"""
@@ -1513,7 +1536,7 @@ class App(tk.Tk):
         self.lbl_rv_key.configure(text=f.key if f.ok and f.key else "（沒讀到編號）", font=("Consolas", 18, "bold"))
         self.lbl_rv_badge.configure(text=sym(res), bg=BG[res], fg=FG[res])
         name = f.values.get("名稱", "") if f.ok else ""
-        where = f"{f.file}　{self._page_label(f.file, f.page)}" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
+        where = f"{f.file}　{self._page_label(f.file, f.page, f.part)}" + ((f"　{name}" if self._size and self._size[1] else f"\n{name}") if name else "")
         if item:
             where += f"\n↔ 殘值處理清冊第 {item.page} 頁"
         self.lbl_rv_where.configure(text=where)
@@ -1603,8 +1626,8 @@ class App(tk.Tk):
                 return
             split = self._split_h if self._in_review else round(self.pw.sash_coord(0)[0] / w, 4)
             data = {"split_h": split,
-                    "split_v": round(self.vp.sash_coord(0)[1] / h, 4) if self._fields_open else
-                    self._layout.get("split_v", 0.55),
+                    # 欄位表展開時存「自己想要的位置」（空間不夠被往上推的位置不算）
+                    "split_v": round(self._open_frac(), 4) if self._fields_open else self._layout.get("split_v", 0.55),
                     "fields_open": self._fields_open,
                     "folders_open": bool(self.folder_grid.winfo_ismapped()),
                     "keys": self.keys, "gestures": self.gestures, "inputs": self._layout.get("inputs") or {},
@@ -1621,8 +1644,8 @@ class App(tk.Tk):
         fh = min(0.8, max(0.2, float(self._layout.get("split_h", 0.42))))
         fv = min(0.85, max(0.2, float(self._layout.get("split_v", 0.55))))
         self.pw.sash_place(0, int(w * fh), 0)
-        if self._fields_open:  # 欄位表展開：照上次自己拖的位置
-            self.vp.sash_place(0, 0, int(h * fv))
+        if self._fields_open:  # 欄位表展開：照上次自己拖的位置（欄位表至少看得到幾列）
+            self._fit_open_table(sash=int(h * fv))
         else:
             self._fit_details_soon()
 
@@ -1925,7 +1948,7 @@ class App(tk.Tk):
         if checked:
             note = "【第一輪已人工檢查】" + note
         resx = (f"{box} " if box else "　 ") + sym(res) + ("・已登錄" if reg else "") + ("・已人工檢查" if checked else "")
-        self.tree.item(str(idx), values=(box, f"第{f.page}頁", f.key if f.ok else "", res, note, resx), tags=(res,))
+        self.tree.item(str(idx), values=(box, core.page_text(f), f.key if f.ok else "", res, note, resx), tags=(res,))
 
     def _update_chips(self):
         counts = {k: 0 for k in ALL}
@@ -2667,23 +2690,50 @@ class App(tk.Tk):
             pass
 
     # ---------- 紙本排序引導（照殘值處理清冊的順序）
+    def _paper_sheets(self):
+        """清單的列 → 紙：同一頁拆開的每一件是同一張紙。回傳 {代表這張紙的 idx（第一件）: [這張紙的 idx…]}，照掃描順序。
+        整張都已抽除的不在這疊裡；抽除的需求單後面的附頁也跟著一起抽走。"""
+        pages = {}
+        for i in sorted(self.results):
+            f = self.results[i][0][0]
+            pages.setdefault((f.file, f.page), []).append(i)
+        gone = {p for p, idxs in pages.items() if all(self.results[i][0][2] == EXCLUDED for i in idxs)}
+        out = {}
+        for p, idxs in pages.items():
+            row = self.results[idxs[0]][0]
+            if p in gone or (row[2] == ATTACH and (row[0].file, row[0].attach_to) in gone):
+                continue
+            out[idxs[0]] = idxs
+        return out
+
     def _paper_order(self):
-        """(現在由上到下＝掃描順序, 排好後由上到下＝清冊順序, 清冊上沒有的頁數)。每張紙用結果的 idx 代表。"""
+        """(現在由上到下＝掃描順序, 排好後由上到下＝清冊順序, 清冊上沒有的紙)。每張紙用結果的 idx 代表。
+        一張紙有好幾件時，排在清冊上最前面那一件的位置；附頁緊跟在它的需求單後面。"""
         ledger = self.final[0] or []
         rank = {id(it): n for n, it in enumerate(ledger)}
-        scan = [i for i in sorted(self.results) if self.results[i][0][2] != EXCLUDED]  # 已抽除的紙本不在這疊裡
-        def key(i):
-            item = self.results[i][0][1]
-            return (rank.get(id(item), len(ledger)), scan.index(i))
-        target = sorted(scan, key=key)
-        missing = sum(1 for i in scan if id(self.results[i][0][1]) not in rank)
+        sheets = self._paper_sheets()
+        scan = list(sheets)
+        by_page = {(self.results[i][0][0].file, self.results[i][0][0].page): i for i in scan}
+
+        def owner(i):  # 附頁 → 它的需求單那張紙（前面沒有需求單的就是自己）
+            f, _item, res, _note = self.results[i][0]
+            return by_page.get((f.file, f.attach_to), i) if res == ATTACH else i
+
+        def pos(i):  # 這張紙在清冊上的位置；沒有的排最後
+            return min(rank.get(id(self.results[j][0][1]), len(ledger)) for j in sheets[i])
+
+        target = sorted(scan, key=lambda i: (pos(owner(i)), owner(i), i))
+        missing = {i for i in scan if pos(owner(i)) == len(ledger)}
         return scan, target, missing
 
     def _sheet_text(self, i):
         f = self.results[i][0][0]
         many = len({r[0][0].file for r in self.results.values()}) > 1  # 好幾個掃描檔時加上檔名
         where = (f"{Path(f.file).stem} " if many else "") + self._page_label(f.file, f.page)
-        return f"{where}　{f.key if f.ok else '（沒讀到編號）'}"
+        if self.results[i][0][2] == ATTACH:
+            return f"{where}　" + (f"第 {f.attach_to} 頁的附頁" if f.attach_to else "附頁")
+        more = f" 等 {f.part[1]} 件" if f.part else ""
+        return f"{where}　{f.key if f.ok else '（沒讀到編號）'}{more}"
 
     def open_paper_sort(self):
         """紙本排序引導視窗：選堆數 → 一張一張提示放第幾堆 → 每輪結束提示怎麼疊 → 排好。"""
@@ -2714,13 +2764,16 @@ class App(tk.Tk):
         ps = self.ps
         self._ps_clear()
         frm, n = ps["frm"], len(ps["scan"])
-        gone = len(self.results) - n
+        fs = [r[0][0] for r in self.results.values()]
+        gone = len({(f.file, f.page) for f in fs}) - n
+        special = any(f.part for f in fs) or any(r[0][2] == ATTACH for r in self.results.values())
         ttk.Label(frm, text="把需求單紙本照殘值處理清冊的順序排好", font=(UI_FONT, 13, "bold")).pack(anchor="w")
         ttk.Label(frm, style="Sub.TLabel", wraplength=520, justify="left", text=(
-            f"共 {n} 張" + (f"（已抽除的 {gone} 張不排，請先從紙本抽出來）" if gone else "") + "。先把紙本照掃描的順序疊好（第 1 頁在最上面，正面朝上）。\n"
+            f"共 {n} 張" + (f"（已抽除的 {gone} 張不排，請先從紙本抽出來，它們的附頁也一起）" if gone else "") + "。先把紙本照掃描的順序疊好（第 1 頁在最上面，正面朝上）。\n"
             "接著從最上面一張一張拿，照畫面上的數字放到桌上「第幾堆」的最上面；一輪發完照提示把堆疊起來，"
             "再發下一輪。最後一輪疊好，由上到下就是殘值處理清冊的順序。"
-            + (f"\n清冊上沒有的 {ps['missing']} 張會排在最後。" if ps["missing"] else ""))).pack(anchor="w", pady=(4, 12))
+            + (f"\n清冊上沒有的 {len(ps['missing'])} 張會排在最後。" if ps["missing"] else "")
+            + ("\n一張寫好幾件的，排在清冊上最前面那一件的位置；附頁跟在它的需求單後面。" if special else ""))).pack(anchor="w", pady=(4, 12))
         row = ttk.Frame(frm)
         row.pack(anchor="w")
         ttk.Label(row, text="桌上分幾堆：").pack(side="left")
@@ -2926,9 +2979,8 @@ class App(tk.Tk):
         ttk.Label(frm, style="Sub.TLabel", text="由上到下應該是這個順序（可以抽幾張核對）：").pack(anchor="w", pady=(4, 6))
         lb = ps["list"] = tk.Listbox(frm, height=12, width=56, font=(UI_FONT, 10), activestyle="none")
         lb.pack(fill="both", expand=True)
-        n_led = len(ps["target"]) - ps["missing"]
         for n, i in enumerate(ps["target"]):
-            lb.insert("end", f"{n + 1:>4}. {self._sheet_text(i)}" + ("　（清冊上沒有）" if n >= n_led else ""))
+            lb.insert("end", f"{n + 1:>4}. {self._sheet_text(i)}" + ("　（清冊上沒有）" if i in ps["missing"] else ""))
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(12, 0))
         ttk.Button(b, text="關閉", command=ps["dlg"].destroy).pack(side="right")
@@ -2965,14 +3017,26 @@ class App(tk.Tk):
 
     def mark_fields(self, on=True):
         sel = [d for d in self._selected_fields() if d[5] != OK]
-        for d in sel:
-            self.ov.set_field(d, on)
+        names = {d[2] for d in sel}
+        idxs = [self.shown] if sel else []
+        with self.ov.batch():
+            for d in sel:
+                self.ov.set_field(d, on)
+            # 同一張需求單拆開的其他件：紙本是同一張，同一個欄位一起標
+            for j in self._siblings(self.shown):
+                hit = False
+                for d in self.results[j][1]:
+                    if d[2] in names and d[5] != OK:
+                        self.ov.set_field(d, on)
+                        hit = True
+                if hit:
+                    idxs.append(j)
         if on:
             self._learn_typos(sel)
-        self._after_mark()
+        self._after_mark(idxs)
 
     def mark_page(self, on=True):
-        idxs = self._targets("page")[0]
+        idxs = self._targets("page", self._with_siblings(self._sel_pages()))[0]
         with self.ov.batch():
             for i in idxs:
                 self.ov.set_page(self.results[i][0], on)
@@ -2990,10 +3054,15 @@ class App(tk.Tk):
 
     def unmark(self):
         """取消：有選欄位就取消那些欄位（目前顯示的頁），同時取消選取的頁的整頁標記。"""
-        idxs = self._targets("page")[0]
+        idxs = self._targets("page", self._with_siblings(self._sel_pages()))[0]
+        names = {d[2] for d in self._selected_fields()}
         with self.ov.batch():
             for d in self._selected_fields():
                 self.ov.set_field(d, False)
+            for j in self._siblings(self.shown) if names else ():
+                for d in self.results[j][1]:
+                    if d[2] in names:
+                        self.ov.set_field(d, False)
             for i in idxs:
                 self.ov.set_page(self.results[i][0], False)
         self._after_mark(idxs)
@@ -3008,6 +3077,22 @@ class App(tk.Tk):
             sel = [self.shown]
         return sel
 
+    def _siblings(self, i):
+        """同一張需求單（一段分號）拆開的其他件。"""
+        if i not in self.results:
+            return []
+        f = self.results[i][0][0]
+        if not f.part:
+            return []
+        return [j for j in sorted(self.results) if j != i and self.results[j][0][0].part
+                and self.results[j][0][0].parent_sig == f.parent_sig]
+
+    def _with_siblings(self, idxs):
+        out = list(idxs)
+        for i in idxs:
+            out += [j for j in self._siblings(i) if j not in out]
+        return out
+
     def _select_all_pages(self, _e=None):
         self.tree.selection_set([str(i) for i in sorted(self.results) if self.tree.exists(str(i))])
         return "break"
@@ -3020,9 +3105,11 @@ class App(tk.Tk):
         if kind == "fixed":
             return core.can_fix(self._eff(i)[0])
         if kind == "notreg":
-            return res != EXCLUDED
+            return res not in (EXCLUDED, ATTACH)
         if kind == "reg":
-            return f.ok and res != EXCLUDED
+            return f.ok and res not in (EXCLUDED, ATTACH)
+        if kind == "attach":
+            return res != EXCLUDED
         return True  # excl
 
     def _is_on(self, kind, i):
@@ -3030,7 +3117,7 @@ class App(tk.Tk):
         f, res = row[0], row[2]
         return {"page": lambda: self.ov.has_page(row), "fixed": lambda: self.ov.is_fixed(f),
                 "notreg": lambda: res == NOTREG, "excl": lambda: res == EXCLUDED,
-                "reg": lambda: self.ov.is_registered(f)}[kind]()
+                "reg": lambda: self.ov.is_registered(f), "attach": lambda: res == ATTACH}[kind]()
 
     def _targets(self, kind, idxs=None):
         """(選取的頁中可以做的, 是否全部都已經是開的)。全部都開的 → 按鈕是「取消」，否則一律打開。"""
@@ -3063,6 +3150,18 @@ class App(tk.Tk):
 
     def toggle_exclude(self):
         self._toggle_many("excl", "抽除", self.ov.set_excluded)
+
+    def toggle_attach(self):
+        """設為附頁（照片、附件、印到第二頁的那張）或取消；同一張拆開的每一件一起。"""
+        if not self._can_rematch("標記"):
+            return
+        idxs, all_on = self._targets("attach", self._with_siblings(self._sel_pages()))
+        if not idxs:
+            return
+        with self.ov.batch():
+            for i in idxs:
+                self.ov.set_attach(self.results[i][0][0], not all_on)
+        self._rematch()
 
     def toggle_notreg(self):
         self._toggle_many("notreg", "標記", lambda f, on: self.ov.set_notreg(f, on, "人工標記"))
@@ -3113,15 +3212,12 @@ class App(tk.Tk):
             messagebox.showinfo("一次一頁", "更正編號／分號一次只能改一頁，請在清單只選一頁。")
             return
         f = self.results[self.shown][0][0]
-        if not f.ok:
-            messagebox.showinfo("無法更正", "這一頁沒有讀到需求單表格。")
-            return
         orig = {k: (f.orig[k][0] if k in f.orig else f.values.get(k, "")) for k in ("編號", "分號")}
         dlg = self._dialog("更正編號／分號")
         dlg.resizable(False, False)
         frm = ttk.Frame(dlg, padding=16)
         frm.pack()
-        ttk.Label(frm, text=f"{f.file} 第{f.page}頁", font=(UI_FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(frm, text=f"{f.file} {core.page_text(f)}", font=(UI_FONT, 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(frm, text=f"原辨識：{orig['編號']}　{orig['分號']}", style="Sub.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
         vars_ = {}
@@ -3131,10 +3227,15 @@ class App(tk.Tk):
             e = ttk.Entry(frm, textvariable=v, width=28, font=("Consolas", 11))
             e.grid(row=r, column=1, sticky="w", padx=(8, 0), pady=3)
             vars_[k] = (v, e)
-        ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
-            "辨識錯了、紙本上的編號已經改正，或程式撈到別件的清冊資料時使用。\n"
-            "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查殘值處理清冊和清冊，\n"
-            "不會再自動猜別的編號。要恢復自動判斷，按「還原成辨識值」。")).grid(
+        tip = ("辨識錯了、紙本上的編號已經改正，或程式撈到別件的清冊資料時使用。\n"
+               "按確定後就照這個編號比對（值沒改也一樣），所有欄位重新查殘值處理清冊和清冊，\n"
+               "不會再自動猜別的編號。要恢復自動判斷，按「還原成辨識值」。\n"
+               "一張寫好幾件時，分號可以填一段或好幾段（例如 0000001-0000003、0000005、0000007-0000009），\n"
+               "會拆成每一件各一列。")
+        if f.part:
+            tip = (f"這張寫的是一段分號「{f.range_sub}」，這是第 {f.part[0]}／{f.part[1]} 件。\n"
+                   "只改這一件：分號填一個；整段讀錯或寫錯：分號填整段（例如 0000001-0000003、0000005）。\n" + tip)
+        ttk.Label(frm, style="Sub.TLabel", justify="left", text=tip).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         def ok(_e=None):
@@ -3143,11 +3244,23 @@ class App(tk.Tk):
             if not all(core.norm_code(x) for x in vals.values()):
                 messagebox.showwarning("編號不完整", "編號和分號都要填。", parent=dlg)
                 return
+            if core.sub_range(vals["分號"]):
+                # 填的是一段分號：存在整頁（拆開的件存在拆開前那一頁），件數會變，整個重新比對（用辨識暫存，很快）
+                self.ov.set_correction(f, vals, sig=f.parent_sig or None)
+                dlg.destroy()
+                self._rerun()
+                return
             self.ov.set_correction(f, vals)
             dlg.destroy()
             self._rematch()
 
         def reset():
+            # 拆開的件：自己沒有更正、但整段改過 → 整段還原（件數會變，整個重新比對）
+            if f.part and not self.ov.correction(f) and self.ov.keys.get(f.parent_sig):
+                self.ov.set_correction(f, None, sig=f.parent_sig)
+                dlg.destroy()
+                self._rerun()
+                return
             self.ov.set_correction(f, None)
             dlg.destroy()
             self._rematch()
@@ -3160,6 +3273,10 @@ class App(tk.Tk):
         dlg.bind("<Return>", ok)
         vars_["分號"][1].focus_set()
         vars_["分號"][1].select_range(0, "end")
+
+    def _rerun(self):
+        """件數會變的更正（改了整段分號）：整個這一輪重新比對。辨識用暫存，不重新辨識。"""
+        self.start(self.first_round)
 
     def _rematch(self):
         """抽除、無法登錄、更正編號後重新比對（不需重新辨識）。"""
@@ -3185,7 +3302,8 @@ class App(tk.Tk):
 
     # ---------- 已修改（紙本已更正）
     def toggle_fixed(self, idx=None):
-        idxs, all_on = self._targets("fixed", None if idx is None else [idx] if idx in self.results else [])
+        base = self._sel_pages() if idx is None else [idx] if idx in self.results else []
+        idxs, all_on = self._targets("fixed", self._with_siblings(base))
         if not idxs:
             return
         with self.ov.batch():
@@ -3242,10 +3360,12 @@ class App(tk.Tk):
             groups.setdefault(k, []).append((idx, f, date, note))
         return [(k, k[1], k[2], groups[k]) for k in sorted(groups)]
 
-    def _page_label(self, file, page):
-        """「第 102 / 250 頁」：後面是這次掃描這個檔案的總頁數（還不知道時只寫第幾頁）。"""
+    def _page_label(self, file, page, part=()):
+        """「第 102 / 250 頁」：後面是這次掃描這個檔案的總頁數（還不知道時只寫第幾頁）。
+        一張寫一段分號、拆成好幾件時加「（第 2／9 件）」。"""
         n = (getattr(self, "file_pages", None) or {}).get(file)
-        return f"第 {page} / {n} 頁" if n else f"第 {page} 頁"
+        s = f"第 {page} / {n} 頁" if n else f"第 {page} 頁"
+        return s + (f"（第 {part[0]}／{part[1]} 件）" if part else "")
 
     def _on_nr_resize(self, e):
         if abs(e.width - self._nr_w) > 12:
@@ -3287,7 +3407,7 @@ class App(tk.Tk):
                     j += 1
             for idx, f, d, n in items:
                 res = self.results[idx][0][2]
-                page = self._page_label(f.file, f.page)
+                page = self._page_label(f.file, f.page, f.part)
                 if self.multi_files:
                     page = f"{f.file} {page}"
                 key = f"{core.norm_code(f.values.get('編號'))}　分號 {f.values.get('分號', '')}" if f.ok else "（沒讀到編號）"
@@ -3363,6 +3483,8 @@ class App(tk.Tk):
                                  state=st["excl"][0])
         self.menu.entryconfigure(7, label=("↺ 取消已登錄" if st["reg"][1] else "✓ 已登錄") + many,
                                  state=st["reg"][0])
+        self.menu.entryconfigure(8, label=("↺ 不是附頁" if st["attach"][1] else "↳ 設為附頁") + many,
+                                 state=st["attach"][0])
         self._popup(self.menu, e)
 
     def _action_state(self):
@@ -3370,13 +3492,15 @@ class App(tk.Tk):
         idxs = self._sel_pages()
         idle = bool(idxs) and self.final is not None and not self._running()
         st = {"n": len(idxs)}
-        for kind in ("page", "fixed", "notreg", "excl", "reg"):
-            tg, on = self._targets(kind, idxs)
-            needs_idle = kind in ("notreg", "excl", "reg")  # 這些會重新比對
+        linked = self._with_siblings(idxs)  # 整頁無異常、已修改：同一張需求單拆開的每一件一起
+        for kind in ("page", "fixed", "notreg", "excl", "reg", "attach"):
+            tg, on = self._targets(kind, linked if kind in ("page", "fixed", "attach") else idxs)
+            needs_idle = kind in ("notreg", "excl", "reg", "attach")  # 這些會重新比對
             st[kind] = ("normal" if tg and (idle or not needs_idle) else "disabled", on)
-        pg = self._targets("page", idxs)[0]
+        pg = self._targets("page", linked)[0]
         st["unpage"] = "normal" if any(self.ov.has_page(self.results[i][0]) for i in pg) else "disabled"
         one = idxs[0] if len(idxs) == 1 else None
+        # 沒讀到編號或分號的頁也可以更正（自己輸入編號、分號後就照它比對）
         st["correct"] = ("normal" if idle and one is not None and self.results[one][0][2] != EXCLUDED else "disabled")
         fields = one is not None and one == self.shown and self.results[one][0][2] not in SKIPPED and any(
             self.ov.has_field(d) for d in self.results[one][1])
@@ -3405,6 +3529,8 @@ class App(tk.Tk):
                                       state=st["reg"][0])
         self.btn_fixed.configure(text=self._t("☐ 取消已修改", "☐ 取消") if st["fixed"][1] else "☑ 已修改",
                                  state=st["fixed"][0])
+        self.btn_attach.configure(text="↺ 不是附頁" if st["attach"][1] else self._t("↳ 設為附頁", "↳ 附頁"),
+                                  state=st["attach"][0])
         self._layout_actions(has and n >= 1)
         self._update_review_panel()
 
@@ -3414,13 +3540,17 @@ class App(tk.Tk):
             return
         shown_rows = 0
         for r, btns in self._act_rows:
+            rbtns = self._act_right.get(r, ())
             on = [b for b in btns if str(b.cget("state")) == "normal"] if any_sel else []
-            if [b for b in btns if b.winfo_manager()] != on:
-                for b in btns:
+            right = [b for b in rbtns if str(b.cget("state")) == "normal"] if any_sel else []
+            if [b for b in btns if b.winfo_manager()] != on or [b for b in rbtns if b.winfo_manager()] != right:
+                for b in (*btns, *rbtns):
                     b.pack_forget()
                 for k, b in enumerate(on):
                     b.pack(side="left", padx=(4 if k else 0, 0))
-            want = bool(on)
+                for k, b in enumerate(reversed(right)):  # 最後一個在最右邊
+                    b.pack(side="right", padx=(4, 0))
+            want = bool(on or right)
             if want and not r.winfo_manager():  # 第一排永遠在上面
                 if r is self._act_r1:
                     r.pack(fill="x", **({"before": self._act_r2} if self._act_r2.winfo_manager() else {}))
@@ -3481,11 +3611,12 @@ class App(tk.Tk):
                 if self._is_listed(str(idx)):
                     self.tree.see(str(idx))
         elif kind == "page_done":
-            _, idx, row, det = ev
+            _, idx, row, det, *more = ev
             self.results[idx] = (row, det)
             self.raw_pages.pop(idx, None)
             self._refresh_row(idx)
-            self.done_pages += 1
+            if not more or more[0]:  # 一頁拆成好幾件時，最後一件才算完成一頁
+                self.done_pages += 1
             self.pbar.configure(value=self.done_pages)
             self._update_chips()
             if self.var_follow.get() or self.shown == idx:
@@ -3574,7 +3705,7 @@ class App(tk.Tk):
         if idx in self.results:
             (f, item, res, note), det = self._eff(idx)
             ledger_txt = f"　↔　殘值處理清冊第{item.page}頁" if item else ""
-            self.lbl_page.configure(text=f"{f.file} {self._page_label(f.file, f.page)}　{sym(res)}{ledger_txt}", foreground=FG[res])
+            self.lbl_page.configure(text=f"{f.file} {self._page_label(f.file, f.page, f.part)}　{sym(res)}{ledger_txt}", foreground=FG[res])
             self.after_idle(self._fit_head)
             self._set_note(("【已登錄】" if self.ov.is_registered(f) and res != EXCLUDED else "") + (note or ""))
             # 有問題的欄位排前面（不一致 → 需確認 → 已確認／已修改 → 一致），同一類維持原本順序
@@ -3734,7 +3865,8 @@ class App(tk.Tk):
         if page_res in SKIPPED:  # 已抽除／無法登錄：整頁變淡、蓋上字樣，不畫欄位框
             boxes = {}
             banner = {EXCLUDED: ("已抽除（不列入比對）", (120, 120, 120, 220)),
-                      REDUCED: ("清冊：已減損（不用登錄系統）", (44, 102, 112, 220))}.get(
+                      REDUCED: ("清冊：已減損（不用登錄系統）", (44, 102, 112, 220)),
+                      ATTACH: ("附頁（不列入比對）", (107, 99, 85, 220))}.get(
                 page_res, ("系統無法登錄（不列入比對）", (91, 74, 138, 220)))
             d.rectangle([0, 0, *base.size], fill=(255, 255, 255, 150))
             d.rectangle([0, 0, base.size[0], px(70)], fill=banner[1])
@@ -3926,6 +4058,7 @@ class App(tk.Tk):
             ("☐ 取消已修改" if res == FIXED else "☑ 已修改", "fixed", core.can_fix(self._eff(self.shown)[0])),
             (f"✎ {self._correct_text(f)}…", "correct", idle and res != EXCLUDED),
             ("↺ 取消無法登錄" if res == NOTREG else "✖ 無法登錄", "notreg", idle and res != EXCLUDED),
+            ("↺ 不是附頁" if res == ATTACH else "↳ 設為附頁", "attach", idle and res != EXCLUDED),
             ("↺ 恢復此頁" if res == EXCLUDED else "⊘ 抽除此頁", "exclude", idle),
             None,
         ]
@@ -3957,7 +4090,7 @@ class App(tk.Tk):
     def _do_action(self, act, field=None):
         """快捷鍵、拖移、右鍵選單共用。審核模式下，處理完會自動跳下一筆。"""
         rv = self._in_review
-        if not rv and act in ("fixed", "page_ok", "unmark", "correct", "notreg", "exclude") \
+        if not rv and act in ("fixed", "page_ok", "unmark", "correct", "notreg", "exclude", "attach") \
                 and self.shown in self.results and self.tree.exists(str(self.shown)) \
                 and self.tree.selection() != (str(self.shown),):
             self.tree.selection_set(str(self.shown))  # 快捷鍵、拖移、預覽右鍵只改畫面上這一頁（多選的頁用下方按鈕）
@@ -3984,6 +4117,8 @@ class App(tk.Tk):
             self.rv_notreg() if rv else self.toggle_notreg()
         elif act == "exclude":
             self.toggle_exclude()
+        elif act == "attach":
+            self.toggle_attach()
         elif act == "settings":
             self.open_keys_dialog()
 
@@ -4130,6 +4265,8 @@ class App(tk.Tk):
         w, h = self.winfo_width(), self.winfo_height()
         if w < 200:
             return
+        if self.folder_grid.winfo_manager():
+            h -= self.folder_grid.winfo_reqheight()
         size = ("xs" if w < 1060 else "s" if w < 1280 else "m", h < 800, w >= 1500)
         if size == self._size:
             self._wrap_desc(w)
@@ -4230,14 +4367,90 @@ class App(tk.Tk):
                 tv.pack_forget()
                 sb.pack_forget()
             self.btn_fields.configure(text=f"▸ 顯示全部欄位（{n}）" if n else "▸ 顯示全部欄位")
+            if self._crop_level:  # 欄位表收起來：原圖對照恢復原樣
+                self._set_crop_level(0)
+                self.after_idle(self._update_crop)
             self._fit_details_soon()
 
-    def _place_open_sash(self):
-        """展開欄位表：照上次的比例，但至少讓欄位表有約 6 列高。"""
+    def _crop_h(self):
+        """原圖區該用的高度（小螢幕或空間不夠時矮一點）。"""
+        return CROP_SMALL_H if self.vp.winfo_height() <= 560 or self._crop_level >= 1 else CROP_MAX_H
+
+    def _set_crop_level(self, level):
+        self._crop_level = level
+        if level >= 2:
+            if self.crop_box.winfo_manager():
+                self.crop_box.pack_forget()
+            return
+        if int(self.crop_hold.cget("height")) != self._crop_h():
+            self.crop_hold.configure(height=self._crop_h())
+        if not self.crop_box.winfo_manager() and self.shown is not None:
+            self.crop_box.pack(side="top", fill="x", pady=(4, 2), before=self.fields_bar)
+
+    def _act_reserve(self):
+        """下面按鈕列會隨頁面多一列少一列：收起來的那幾列先把空間留好（審核模式不顯示這些按鈕）。"""
+        if self._in_review:
+            return 0
+        row_h = max([self.btn_mark_field.winfo_reqheight() + 4]
+                    + [r.winfo_reqheight() + 4 for r, _ in self._act_rows if r.winfo_manager()])
+        return sum(row_h for r, _ in self._act_rows if not r.winfo_manager())
+
+    def _table_need(self):
+        """欄位表至少要的高度：標題列＋TABLE_MIN_ROWS 列（固定留這麼多，換頁時分隔線才不會跳）。"""
+        tv = self.tree_f
+        rh = int(ttk.Style().lookup("Treeview", "rowheight") or 30)
+        kids = tv.get_children()
+        bb = tv.bbox(kids[0]) if kids and tv.winfo_ismapped() else None
+        if bb and 0 < bb[1] < 3 * rh and not tv.yview()[0]:  # 第一列的位置＝標題列的高度（量得到最準）
+            head = bb[1]
+        else:  # 量不到：用標題字型估（螢幕縮放 150% 時標題列比資料列高）
+            f = tk.font.Font(root=self, font=ttk.Style().lookup("Treeview.Heading", "font") or (UI_FONT, 9, "bold"))
+            head = f.metrics("linespace") + 14
+        return head + rh * TABLE_MIN_ROWS + 6
+
+    def _fit_open_table(self, sash=None):
+        """欄位表展開時，讓欄位表至少看得到 TABLE_MIN_ROWS 列。空間不夠就依序：
+        分隔線往上（預覽圖最矮 PREVIEW_MIN_H）→ 原圖區改矮 → 先收起原圖對照（欄位表本身就有各欄位的值）。
+        sash：想要的分隔線位置（展開時用上次的比例；其他時候用目前位置，使用者自己拖的不動，除非欄位表會太矮）。"""
         h = self.vp.winfo_height()
-        frac = min(0.85, max(0.2, float(self._layout.get("split_v", 0.55))))
-        fixed = self.details.winfo_reqheight() - self.tree_f.winfo_reqheight()
-        self.vp.sash_place(0, 0, max(120, min(int(h * frac), h - fixed - 220)))
+        if h < 100:
+            return
+        sw = int(self.vp.cget("sashwidth"))
+        need = self._table_need()
+        room = h - PREVIEW_MIN_H - sw  # 預覽圖縮到最矮時，下面這塊有多高
+        for level in (0, 1, 2):  # 選第一個放得下的（原圖對照能留就留）
+            self._set_crop_level(level)
+            self.details.update_idletasks()
+            # 欄位表以外：原圖對照、按鈕（含換頁時才會出現的按鈕列）
+            other = self.details.winfo_reqheight() - self.tree_f.winfo_reqheight() + self._act_reserve()
+            if room - other >= need:
+                break
+        if sash is None:
+            try:
+                sash = self.vp.sash_coord(0)[1]
+            except tk.TclError:
+                return
+        want = max(PREVIEW_MIN_H, min(int(sash), h - sw - other - need))
+        try:
+            if abs(self.vp.sash_coord(0)[1] - want) > 2:
+                self.vp.sash_place(0, 0, want)
+        except tk.TclError:
+            pass
+
+    def _open_frac(self):
+        """欄位表展開時，使用者想要的分隔線位置（比例）：這次自己拖過就用拖的，不然用上次存的。"""
+        f = getattr(self, "_want_split_v", None)
+        if f is None:
+            f = float(self._layout.get("split_v", 0.55))
+        return min(0.85, max(0.2, f))
+
+    def _remember_open_split(self, _e=None):
+        if self._fields_open and self.vp.winfo_height() >= 100:
+            self._want_split_v = self.vp.sash_coord(0)[1] / self.vp.winfo_height()
+
+    def _place_open_sash(self):
+        """展開欄位表：照上次的比例，但欄位表至少看得到幾列。"""
+        self._fit_open_table(sash=self.vp.winfo_height() * self._open_frac())
 
     def _fit_details_soon(self):
         if not getattr(self, "_fit_job", None):
@@ -4246,39 +4459,41 @@ class App(tk.Tk):
     def _fit_details(self):
         """欄位表收合時：下面這塊剛好放得下原圖對照和按鈕，其他空間都給預覽圖。"""
         self._fit_job = None
-        if self._fields_open:  # 欄位表展開：視窗變矮時，至少讓下面的按鈕露出來（自己拖的位置不動）
+        if self._fields_open:  # 欄位表展開：視窗大小變了才調（自己拖的位置不動，除非欄位表會太矮）
             h = self.vp.winfo_height()
             last, self._vp_last_h = getattr(self, "_vp_last_h", 0), h
-            if 100 <= h < last - 4:
-                self.details.update_idletasks()
-                fixed = self.details.winfo_reqheight() - self.tree_f.winfo_reqheight()
-                lim = max(120, h - fixed - 24 - int(self.vp.cget("sashwidth")))
-                try:
-                    if self.vp.sash_coord(0)[1] > lim:
-                        self.vp.sash_place(0, 0, lim)
-                except tk.TclError:
-                    pass
+            low = self.tree_f.winfo_ismapped() and self.tree_f.winfo_height() < self._table_need() - 8  # 原圖對照後來才出現，把欄位表擠矮了
+            if h >= 100 and (abs(h - last) > 4 or low):  # 變矮時往上推，變高時回到自己想要的位置
+                self._fit_open_table(sash=h * self._open_frac())
             return
         self._vp_last_h = self.vp.winfo_height()
         h = self.vp.winfo_height()
         if h < 100:
             return
-        self.details.update_idletasks()  # 先讓剛改的版面算好，不然量到的是上一頁的高度
-        need = self.details.winfo_reqheight() + 4
-        row_h = max([self.btn_mark_field.winfo_reqheight() + 4]
-                    + [r.winfo_reqheight() + 4 for r, _ in self._act_rows if r.winfo_manager()])
-        if not self._in_review:  # 審核模式不顯示這些按鈕
-            need += sum(row_h for r, _ in self._act_rows if not r.winfo_manager())  # 先把收起來的按鈕列空間留好
+        sw = int(self.vp.cget("sashwidth"))
+
+        def measure():
+            self.details.update_idletasks()  # 先讓剛改的版面算好，不然量到的是上一頁的高度
+            return self.details.winfo_reqheight() + 4 + self._act_reserve()
+
         # 下面按鈕列會隨頁面多一列少一列：只往上推不往回縮（視窗大小變了才重算），預覽圖才不會每換一頁就跳
         key = (self.vp.winfo_width(), h // 8, self._in_review)
         if getattr(self, "_need_key", None) != key:
             self._need_key, self._need_max = key, 0
+            if self._crop_level:  # 視窗變了：原圖區先恢復，放不下再改矮
+                self._set_crop_level(0)
+        need = measure()
+        if need > h - PREVIEW_MIN_H - sw and self._crop_level < 1 and self.shown is not None:
+            # 放不下（例如資料夾設定展開、視窗很小）：原圖改矮，「顯示全部欄位」和按鈕才不會被擠出畫面
+            self._set_crop_level(1)
+            self._need_max = 0
+            need = measure()
         need = self._need_max = max(need, self._need_max)
         try:
             cur = self.vp.sash_coord(0)[1]
         except tk.TclError:
             return
-        want = max(120, h - need - int(self.vp.cget("sashwidth")))
+        want = max(PREVIEW_MIN_H, h - need - sw)
         if abs(cur - want) > 2:
             self.vp.sash_place(0, 0, want)
 
@@ -4373,10 +4588,10 @@ class App(tk.Tk):
         if self.sel_field and self.shown in self.results:
             img = self.results[self.shown][0][0].crops.get(self.sel_field)
             det = next((d for d in self._eff(self.shown)[1] if d[2] == self.sel_field), None)
-        maxh = CROP_MAX_H if self.vp.winfo_height() > 560 else 72  # 小螢幕：原圖矮一點，預覽才有空間
+        maxh = self._crop_h()  # 小螢幕、欄位表展開空間不夠：原圖矮一點，預覽和欄位表才有空間
         if int(self.crop_hold.cget("height")) != maxh:
             self.crop_hold.configure(height=maxh)
-        if not self.crop_box.winfo_manager():
+        if not self.crop_box.winfo_manager() and self._crop_level < 2:  # 欄位表展開時先收起來的就不放回去
             self.crop_box.pack(side="top", fill="x", pady=(4, 2), before=self.fields_bar)
         self._update_compare(det)
         if det is None:
