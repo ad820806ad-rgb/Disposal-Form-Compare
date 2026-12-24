@@ -61,6 +61,9 @@ text, inc, skip, kind = core.registration_list(rows, register)
 eq(text.split("\n"), ["#PTOOL財產報廢", "123456789 123-124", "#變賣收入 123456789 123-124 89"], "登錄清單：連續分號合併成範圍，後面附變賣收入（8,888 的 1/100）")
 eq([core.sell_amount(v) for v in ("12345", "12,350", "8888", "50", "49", "0", "", None, "無")], [123, 124, 89, 1, 0, 0, None, None, None],
    "變賣收入：單價的 1/100，四捨五入到整數；沒有單價就不寫")
+eq([core.sell_price(core.RegisterItem(k, "x", 1, "現存", {"單價": "50000"}, c)) for k, c in (("財產", "列帳價值"), ("財產", "帳面價值"), ("物品", "帳面價值"))],
+   ["50000", None, "50000"], "變賣收入：財產清冊只有帳面價值（折舊後）時不填；物品用帳面價值")
+eq(core.sell_price(None), None, "清冊找不到：沒有金額")
 has(str(skip), "重複，只列一次", "重複的頁只列一次")
 
 section("登錄結果貼回")

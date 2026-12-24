@@ -345,6 +345,7 @@ class RegisterItem:
     row: int
     status: str    # 資料狀態（現存、減損…）
     values: dict   # 欄位名稱 -> 文字
+    price_col: str = ""  # 「單價」取自清冊哪一欄（列帳價值、帳面價值…）
 
 
 def _cell_text(v) -> str:
@@ -396,11 +397,13 @@ def read_register(path: Path) -> list[RegisterItem]:
             if scanned <= HEADER_SCAN_ROWS and ("財產編號" in heads or "物品編號" in heads):
                 header = heads
                 kind = "財產" if "財產編號" in heads else "物品"
-                cols = {}
+                cols, price_col = {}, ""
                 for fname, names in {**REGISTER_COLUMNS, **REGISTER_EXTRA}.items():
                     for n in (REGISTER_PRICE[kind] if fname == "單價" else names):
                         if n in heads:
                             cols[fname] = heads.index(n)
+                            if fname == "單價":
+                                price_col = n
                             break
                 status_col = heads.index("資料狀態") if "資料狀態" in heads else None
                 row_no = scanned
@@ -410,7 +413,7 @@ def read_register(path: Path) -> list[RegisterItem]:
         if not vals.get("編號"):
             continue  # 空白列、合計列
         status = row[status_col] if status_col is not None and status_col < len(row) else ""
-        items.append(RegisterItem(kind, path.name, row_no, status, vals))
+        items.append(RegisterItem(kind, path.name, row_no, status, vals, price_col))
     return items
 
 
@@ -2001,11 +2004,19 @@ SELL_HEADER = "#變賣收入"  # 登錄清單後面附的金額：# 開頭，舊
 
 
 def sell_amount(price) -> int | None:
-    """處理方式是「變賣」時要填的「預估變賣收入」：清冊單價的 1/100，四捨五入到整數。沒有單價回傳 None。"""
+    """處理方式是「變賣」時要填的「預估變賣收入」：清冊價值的 1/100，四捨五入到整數。沒有價值回傳 None。"""
     v = parse_number(price)
     if v is None or v < 0:
         return None
     return int((Decimal(str(v)) / 100).quantize(Decimal(1), ROUND_HALF_UP))
+
+
+def sell_price(reg: "RegisterItem | None"):
+    """算「預估變賣收入」用的清冊價值：財產用列帳價值（折舊前），物品用帳面價值。
+    財產清冊只有帳面價值（折舊後）時回傳 None：金額會太少，寧可讓書籤停下來請使用者自己填。"""
+    if reg is None or (reg.kind == "財產" and reg.price_col == "帳面價值"):
+        return None
+    return register_value("單價", reg)
 
 
 def registration_list(rows, register: "Register | None", ov: "Overrides | None" = None, kind: str = ""):
@@ -2052,7 +2063,7 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
             continue
         by_id.setdefault(k[0], []).append(k[1])
         included.append(row)
-        amount = sell_amount(register_value("單價", reg)) if reg is not None else None
+        amount = sell_amount(sell_price(reg))
         if amount is not None:
             sells.setdefault((k[0], amount), []).append(k[1])
     lines = [f"#PTOOL{kind}報廢"] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]

@@ -28,6 +28,13 @@ def r0(u):
     wb.save(u.w / "假物品清冊_比對用.xlsx")
     it = core.read_register(u.w / "假物品清冊_比對用.xlsx")[0]
     eq((it.kind, it.values.get("單價")), ("物品", "10"), "物品：用帳面價值（有單價欄也一樣）")
+    eq(core.sell_amount(core.sell_price(reg[0])), 89, "財產：變賣收入是列帳價值 8888 的 1/100（不是帳面價值的 12）")
+    ws.delete_rows(1, 2)
+    ws.append(["財產編號", "分號", "財產名稱", "帳面價值", "資料狀態"])
+    ws.append(["123456789", "1", "印表機", 1000, "現存"])
+    wb.save(u.w / "假財產清冊_只有帳面價值.xlsx")
+    it = core.read_register(u.w / "假財產清冊_只有帳面價值.xlsx")[0]
+    eq((it.values.get("單價"), core.sell_price(it)), ("1000", None), "財產清冊只有帳面價值：不拿來算變賣收入")
 
     section("單號、報表檔名")
     eq(core.split_doc_nos("1151210001、1151210002 1151210003"), ["1151210001", "1151210002", "1151210003"], "單號可以寫好幾個")

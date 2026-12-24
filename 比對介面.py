@@ -34,7 +34,7 @@ import 標籤 as labels
 import 排序引導 as sorter
 import 列印 as printing
 
-VERSION = "1.6a"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
+VERSION = "1.7"  # 版本：發佈檔（zip、Actions 下載）名稱的後綴「_v0.1」，視窗標題也會顯示
 
 OK, DIFF, CHECK, CONFIRMED, EXCLUDED, FIXED, NOTREG, REDUCED, ATTACH = (
     core.OK, core.DIFF, core.CHECK, core.CONFIRMED, core.EXCLUDED, core.FIXED, core.NOTREG, core.REDUCED, core.ATTACH)
@@ -2790,7 +2790,7 @@ class App(tk.Tk):
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
             "到財產系統的報廢頁面點「報廢批次登錄」書籤，貼上清單後開始批次登錄（同一編號、分號相連的會合併成一行）。\n"
             "登錄不了的品項，按書籤的「複製結果」，再回來按「貼上登錄結果…」。"
-            + (f"\n「{core.SELL_HEADER}」是每件的預估變賣收入（清冊單價的 1/100），處理方式選「變賣」時才會用到。" if sells else ""))).pack(anchor="w", pady=(2, 6))
+            + (f"\n「{core.SELL_HEADER}」是每件的預估變賣收入（{'列帳價值' if kind == '財產' else '帳面價值'}的 1/100），處理方式選「變賣」時才會用到。" if sells else ""))).pack(anchor="w", pady=(2, 6))
         box = tk.Text(frm, height=min(14, n_lines + sells + 2), width=60, font=("Consolas", 10))
         box.insert("1.0", text)
         box.configure(state="disabled")
