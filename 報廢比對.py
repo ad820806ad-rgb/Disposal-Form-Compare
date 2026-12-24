@@ -210,9 +210,15 @@ REGISTER_COLUMNS = {
     "名稱": ["財產名稱", "物品名稱"],
     "廠牌": ["廠牌"],
     "型式": ["型式規格", "型式"],
-    "單價": ["單價", "帳面價值", "列帳價值", "原值", "取得價值"],  # 殘值處理清冊上也叫「帳面價值（單價）」
+    "單價": ["單價", "帳面價值", "列帳價值", "原值", "取得價值"],  # 物品清冊；財產清冊看 REGISTER_PRICE
     "購置日期": ["購置日期"],
     "入帳日期": ["入帳日期"],
+}
+# 需求單上的單價（折舊前）要和清冊哪一欄比：財產清冊沒有「單價」欄，看「列帳價值」；
+# 「帳面價值」多半是折舊後的，財產清冊最後才用
+REGISTER_PRICE = {
+    "財產": ["列帳價值", "單價", "原值", "取得價值", "帳面價值"],
+    "物品": REGISTER_COLUMNS["單價"],
 }
 # 不比對、只拿來印標籤的欄位
 REGISTER_EXTRA = {
@@ -283,7 +289,7 @@ def read_register(path: Path) -> list[RegisterItem]:
                 kind = "財產" if "財產編號" in heads else "物品"
                 cols = {}
                 for fname, names in {**REGISTER_COLUMNS, **REGISTER_EXTRA}.items():
-                    for n in names:
+                    for n in (REGISTER_PRICE[kind] if fname == "單價" else names):
                         if n in heads:
                             cols[fname] = heads.index(n)
                             break
@@ -1891,10 +1897,11 @@ def sell_amount(price) -> int | None:
     return int((Decimal(str(v)) / 100).quantize(Decimal(1), ROUND_HALF_UP))
 
 
-def registration_list(rows, register: "Register | None", ov: "Overrides | None" = None):
+def registration_list(rows, register: "Register | None", ov: "Overrides | None" = None, kind: str = ""):
     """第一輪檢查後，可以登錄系統的編號、分號清單（書籤「紙本批次登錄」的格式：一行「編號 分號」，分號可寫範圍）。
     後面附每一件的變賣金額（一行「#變賣收入 編號 分號 金額」），處理方式選「變賣」時書籤用它填「預估變賣收入」。
-    rows 要是套用人工確認後的結果。已登錄過的（ov 有紀錄）不列入。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。"""
+    rows 要是套用人工確認後的結果。已登錄過的（ov 有紀錄）不列入。回傳 (文字, 列入的 rows, 沒列入的 [(row, 原因)], 類別)。
+    kind：這批設定的類別（財產／物品）；空的＝自動，用清冊上數量多的那種。"""
     seen, by_id, included, skipped, kinds, ready = {}, {}, [], [], Counter(), []
     sells = {}  # (編號, 變賣金額) → 分號
     for row in rows:
@@ -1921,11 +1928,15 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
             kinds[reg.kind] += 1
     # 書籤一次只能登錄一種（財產、物品是不同頁面）：清冊選了好幾種時，先列數量多的那種，
     # 另一種列在「沒列入」；登錄完、貼回結果後（變成已登錄）再複製一次，就只剩另一種
-    kind = kinds.most_common(1)[0][0] if kinds else ""
+    forced = bool(kind)
+    if not forced:
+        kind = kinds.most_common(1)[0][0] if kinds else ""
     for row, k, reg in ready:
         kd = reg.kind if reg is not None else ""
         if kd and kd != kind:
-            skipped.append((row, f"這是{kd}，這次的清單是{kind}（書籤一次只能登錄一種）："
+            skipped.append((row, f"這是{kd}，這批設定的類別是{kind}（書籤一次只能登錄一種）："
+                                 f"要登錄{kd}，請把「這批的資訊」的類別改成{kd}或「自動判斷」" if forced else
+                                 f"這是{kd}，這次的清單是{kind}（書籤一次只能登錄一種）："
                                  f"{kind}登錄完、貼回登錄結果後，再按一次「複製登錄清單」"))
             continue
         by_id.setdefault(k[0], []).append(k[1])
@@ -1936,6 +1947,51 @@ def registration_list(rows, register: "Register | None", ov: "Overrides | None" 
     lines = [f"#PTOOL{kind}報廢"] + [f"{i} {_ranges(subs)}" for i, subs in sorted(by_id.items())]
     lines += [f"{SELL_HEADER} {i} {_ranges(subs)} {amount}" for (i, amount), subs in sorted(sells.items())]
     return "\n".join(lines), included, skipped, kind
+
+
+def guess_kind(forms, register: "Register | None") -> str:
+    """這批是財產還是物品：需求單在清冊上對到的品項多數是哪種；還沒比對時看清冊（只有一種才算）。"""
+    if register is None:
+        return ""
+    kinds = Counter()
+    for f in forms:
+        reg = register.lookup(f.values.get("編號"), f.values.get("分號")) if f.ok else None
+        if reg is not None:
+            kinds[reg.kind] += 1
+    if kinds:
+        return kinds.most_common(1)[0][0]
+    every = {it.kind for it in register.items}
+    return every.pop() if len(every) == 1 else ""
+
+
+def split_doc_nos(text) -> list[str]:
+    """「這批的資訊」的單號：可以寫好幾個（、，空白隔開）。"""
+    return [s for s in re.split(r"[、,，;；\s]+", unicodedata.normalize("NFKC", str(text or "")).strip()) if s]
+
+
+def ledger_doc_nos(ledger) -> list[str]:
+    """殘值處理清冊上的單號（照出現順序，不重複）。"""
+    return list(dict.fromkeys(it.doc_no for it in ledger or [] if it.doc_no))
+
+
+def ledger_doc_check(ledger, batch_no) -> list:
+    """殘值處理清冊的單號不是這批的（選錯檔案？）：每個檔案的每個單號列一次，接在「殘值處理清冊自我檢查」。"""
+    mine = set(split_doc_nos(batch_no))
+    if not mine:
+        return []
+    probs, seen = [], set()
+    for it in ledger or []:
+        no = unicodedata.normalize("NFKC", it.doc_no or "").strip()
+        if (it.file, no) in seen:
+            continue
+        seen.add((it.file, no))
+        if not no:
+            probs.append((it, f"這個檔案讀不到殘值處理清冊單號，無法確認是不是這批的（{'、'.join(sorted(mine))}）"))
+        elif no not in mine:
+            n = sum(1 for x in ledger if x.file == it.file and x.doc_no == it.doc_no)
+            probs.append((it, f"單號 {no} 不是這批的單號（{'、'.join(sorted(mine))}）：選錯殘值處理清冊了嗎？"
+                              f"這個檔案有 {n} 筆是這個單號"))
+    return probs
 
 
 RESULT_HEADER = "#PTOOL報廢結果"
@@ -2064,9 +2120,24 @@ def parse_lookup_results(text: str):
     return out
 
 
-def apply_lookup_results(forms, results, ov: "Overrides", reduced=()):
+def drop_own_docs(no, name, note, own):
+    """查回來的單號裡去掉這批自己的（剛登錄、還沒入帳的不會在入帳分頁，但入帳後再查就會查到）。
+    單號、案名用「、」隔開，順序對齊。回傳 (單號, 案名, 備註)。"""
+    own = set(split_doc_nos(own))
+    nos = [s.strip() for s in no.split("、")] if no else []
+    if not own or not any(unicodedata.normalize("NFKC", s) in own for s in nos):
+        return no, name, note
+    names = [s.strip() for s in name.split("、")] if name else []
+    names += [""] * (len(nos) - len(names))
+    keep = [(s, n) for s, n in zip(nos, names) if unicodedata.normalize("NFKC", s) not in own]
+    if not keep:
+        return "", "", "只查到這批自己的單號，沒有以前的減損單"
+    return "、".join(s for s, _ in keep), "、".join(n for _, n in keep).strip("、"), note
+
+
+def apply_lookup_results(forms, results, ov: "Overrides", reduced=(), own=""):
     """把查到的當時單號填進「無法登錄」「已減損」的頁（reduced：已減損的頁）。
-    回傳 (填了單號的頁數, 查不到單號的頁數, 對不到這些頁的筆數)。"""
+    own：這批自己的單號（查到的話去掉）。回傳 (填了單號的頁數, 查不到單號的頁數, 對不到這些頁的筆數)。"""
     by_key = {}
     reduced = {id(f) for f in reduced}
     for f in forms:
@@ -2074,6 +2145,7 @@ def apply_lookup_results(forms, results, ov: "Overrides", reduced=()):
             by_key.setdefault((norm_code(f.values.get("編號")), _sub(f.values.get("分號"))), []).append(f)
     found = empty = missing = 0
     for item_id, sub, no, date, note, name in results:
+        no, name, note = drop_own_docs(no, name, note, own)
         fs = by_key.get((item_id, _sub(sub)), [])
         if not fs:
             missing += 1
@@ -2192,8 +2264,9 @@ def _add_crop(ws, img, row, col, tmpdir, idx):
 
 
 def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overrides | None" = None,
-                 register: "Register | None" = None, first_round: bool = False):
-    """first_round=True：第一輪檢查（登錄系統前、只和清冊比對），不列殘值處理清冊相關的欄位與工作表。"""
+                 register: "Register | None" = None, first_round: bool = False, batch: dict | None = None):
+    """first_round=True：第一輪檢查（登錄系統前、只和清冊比對），不列殘值處理清冊相關的欄位與工作表。
+    batch：這批的資訊 {"kind": 財產／物品, "name": 案名, "no": 單號}，有填的列在總覽最上面。"""
     ledger = ledger or []
     wb = Workbook()
     ws0 = wb.active
@@ -2209,7 +2282,9 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
                                   f"{len(excluded)} 頁已抽除" if excluded else "",
                                   f"{len(notreg) - n_red} 頁系統無法登錄" if len(notreg) - n_red else "",
                                   f"{n_red} 頁清冊上已減損" if n_red else "") if s)
-    summary = [  # (標題, 值, 底色)
+    batch = batch or {}
+    summary = [(a, batch.get(k), None) for a, k in (("案名", "name"), ("類別", "kind"), ("單號", "no")) if batch.get(k)]
+    summary += [  # (標題, 值, 底色)
         ("檢查階段", "第一輪檢查（登錄系統前，和清冊比對）" if first_round else "第二輪比對（殘值處理清冊和已登錄的品項比對）", None),
         ("產生時間", dt.datetime.now().strftime("%Y-%m-%d %H:%M"), None),
         ("需求單頁數", f"{len(rows)}（另有 {extra}，不列入）" if extra else len(rows), None),
@@ -2310,10 +2385,12 @@ def write_report(out: Path, forms, ledger, rows, details, self_probs, ov: "Overr
 # ---------------------------------------------------------------- main
 
 
-def default_report_path(first_round: bool = False) -> Path:
+def default_report_path(first_round: bool = False, name: str = "") -> Path:
+    """報表檔名：第一輪檢查／比對結果＋案名（有填的話）＋時間。"""
     folder = HERE / REPORT_DIR
     folder.mkdir(exist_ok=True)
-    return folder / f"{'第一輪檢查' if first_round else '比對結果'}_{dt.datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    name = re.sub(r'[\\/:*?"<>|\s]+', "_", str(name or "").strip()).strip("._")[:40]
+    return folder / f"{'第一輪檢查' if first_round else '比對結果'}_{name + '_' if name else ''}{dt.datetime.now():%Y%m%d_%H%M%S}.xlsx"
 
 
 def collect(paths, default_dir: Path, exts=(".pdf",)):

@@ -2,7 +2,7 @@
 值沒改按確定也記成人工確認（不再猜別的編號）、還原成辨識值。假清冊的 124 名稱、單價和 123 不同。只用假資料。"""
 from 共用 import UI, check, eq, finish, has, section
 
-u = UI("05_更正編號", register_override={"124": {"財產名稱": "ZZZ名稱", "帳面價值": 5000}})
+u = UI("05_更正編號", register_override={"124": {"財產名稱": "ZZZ名稱", "列帳價值": 5000}})
 app = u.app
 
 

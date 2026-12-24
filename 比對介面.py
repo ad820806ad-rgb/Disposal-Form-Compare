@@ -78,7 +78,7 @@ STEPS = [
     ("第一輪檢查", "辨識、和清冊比對", "辨識需求單，和清冊比對。填錯的先改紙本；已報廢過的標「無法登錄」。"),
     ("登錄系統", "複製清單、貼回結果", "複製登錄清單，到財產系統用書籤批次登錄；登錄不了的，把書籤的結果貼回來。"),
     ("查當時單號", "減損中、已減損的", "系統勾不上（減損中）和清冊上已減損的品項：用書籤查當時的殘值處理清冊單號，查完貼回來。"),
-    ("下載殘值處理清冊", "選擇檔案", "從財產系統下載物品殘值處理清冊 PDF，按「選擇殘值處理清冊…」選它。"),
+    ("下載殘值處理清冊", "選擇檔案", "從財產系統下載殘值處理清冊 PDF，按「選擇殘值處理清冊…」選它。"),
     ("第二輪比對", "和已登錄的品項對", "確認殘值處理清冊上的品項和已登錄的一致（編號、分號），看有沒有登錄錯或漏掉。"),
 ]
 
@@ -89,13 +89,13 @@ SUBSTEPS = [
      "按「開始審核」一頁一頁處理：填錯的改紙本按「已修改」，程式判斷錯按「整頁無異常」，沒讀到編號按「手動填寫」",
      "系統登錄不了（之前報廢過）的按「無法登錄」"],
     ["按「複製登錄清單」",
-     "到「物品帳務異動登錄」建好減損異動單，點書籤按「從剪貼簿貼上」，選處理方式",
+     "到「{k}帳務異動登錄」建好減損異動單，點書籤按「從剪貼簿貼上」，選處理方式",
      "明細按「新增」→ 書籤按「開始批次登錄」→ 做完按「複製結果」",
      "回到程式按「是」匯入登錄結果（或按「貼上登錄結果…」）"],
     ["按「複製/貼上查詢清單…」",
-     "到「物品管理 › 異動單列表（入帳/取消入帳）」，點書籤按「從剪貼簿貼上」→「開始查詢」",
+     "到「{k}管理 › 異動單列表（入帳/取消入帳）」，點書籤按「從剪貼簿貼上」→「開始查詢」",
      "查完按書籤的「複製結果」，回到程式匯入"],
-    ["從財產系統下載物品殘值處理清冊 PDF",
+    ["從財產系統下載{k}殘值處理清冊 PDF",
      "按「選擇殘值處理清冊…」選下載的 PDF（可以選好幾個，或按「選擇資料夾…」）",
      "要印紙本：按「列印殘值處理清冊…」（A4 橫向、雙面、彩色都設好了）"],
     ["按「開始比對」",
@@ -105,8 +105,12 @@ SUBSTEPS = [
 ]
 
 
-def substeps_text(i):
-    return "\n".join(f"{chr(ord('a') + k)}.\u00a0{t}" for k, t in enumerate(SUBSTEPS[i]))
+def substeps_text(i, kind="物品"):
+    """kind：這批是財產還是物品（系統的頁面名稱不同）。"""
+    return "\n".join(f"{chr(ord('a') + k)}.\u00a0{t.replace('{k}', kind or '物品')}" for k, t in enumerate(SUBSTEPS[i]))
+
+
+KIND_AUTO = "自動判斷"  # 「這批的資訊」類別：沒指定時依清冊判斷
 
 
 # 可自訂快捷鍵的動作：(名稱, 預設鍵)。設定存在 介面設定.json
@@ -736,6 +740,14 @@ class App(tk.Tk):
         self.var_forms = tk.StringVar(value=_last("forms", "需求單掃描"))
         self.var_register = tk.StringVar(value=_last("register", "清冊"))
         self.var_ledger = tk.StringVar(value=_last("ledger", "殘值處理清冊"))
+        # 這批的資訊：類別（財產／物品）、案名、單號（登錄系統後才有）。下次打開沿用，「開始新的一批」清空
+        b = self._layout.get("batch") or {}
+        self.var_kind = tk.StringVar(value=b.get("kind") if b.get("kind") in ("財產", "物品") else KIND_AUTO)
+        self.var_case = tk.StringVar(value=b.get("name") or "")
+        self.var_docno = tk.StringVar(value=b.get("no") or "")
+        self._batch_after = None
+        for v in (self.var_kind, self.var_case, self.var_docno):
+            v.trace_add("write", self._on_batch_change)
 
         # 上方：程式名稱、步驟條、資料夾設定（白色標題列）
         hdr = tk.Frame(self, bg=SURFACE)
@@ -872,6 +884,7 @@ class App(tk.Tk):
             self.chips[key] = c
         self.btn_report = ttk.Button(line, text="開啟報表", command=self.open_report, state="disabled", width=14)
         self.btn_report.pack(side="right")
+        self.lbl_batch = self._batch_chip(line)  # 每一步都看得到；視窗窄時擠的是進度文字
         self.btn_stop = ttk.Button(line, text="■ 停止", command=self.stop, state="disabled", width=7)
         self.lbl_prog = ttk.Label(line, text="", anchor="w", style="Sub.TLabel")
         self.lbl_prog.pack(side="left", fill="x", expand=True, padx=(8, 6))
@@ -1151,7 +1164,7 @@ class App(tk.Tk):
         box = tk.Frame(outer, bg=SURFACE, padx=34, pady=26)
         box.pack(padx=6, pady=4)
         tk.Label(box, text="開始之前", bg=SURFACE, font=(UI_FONT, 17, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
-        tk.Label(box, text="照順序做這三件事，程式會辨識需求單並和清冊比對。", bg=SURFACE, fg=TEXT2
+        tk.Label(box, text="照順序做這幾件事，程式會辨識需求單並和清冊比對。", bg=SURFACE, fg=TEXT2
                  ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 16))
         rows = (("選擇需求單掃描 PDF（一頁一張）", "forms"),
                 ("選擇清冊 Excel（財產、物品都可以）", "register"))
@@ -1178,17 +1191,34 @@ class App(tk.Tk):
         cv = tk.Canvas(box, width=28, height=28, bg=SURFACE, highlightthickness=0)
         cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
         cv.create_text(14, 14, text="3", fill="#ffffff", font=(UI_FONT, 10, "bold"))
-        cv.grid(row=4, column=0, pady=(14, 0), padx=(0, 12))
+        cv.grid(row=4, column=0, sticky="n", pady=6, padx=(0, 12))
+        tk.Label(box, text="這批的資訊（可以之後再填）", bg=SURFACE, font=(UI_FONT, 11), anchor="w"
+                 ).grid(row=4, column=1, sticky="w", pady=6)
+        bi = tk.Frame(box, bg=SURFACE)
+        bi.grid(row=4, column=2, columnspan=2, sticky="w", padx=(16, 0), pady=6)
+        tk.Label(bi, text="類別", bg=SURFACE, fg=TEXT2).pack(side="left")
+        self.cb_kind_start = ttk.Combobox(bi, textvariable=self.var_kind, values=(KIND_AUTO, "財產", "物品"),
+                                          state="readonly", width=9)
+        self.cb_kind_start.pack(side="left", padx=(6, 14))
+        Tooltip(self.cb_kind_start, "財產的單價和清冊的「列帳價值」比；物品和「單價」比。\n自動判斷：依清冊上對到的品項")
+        tk.Label(bi, text="案名", bg=SURFACE, fg=TEXT2).pack(side="left")
+        self.ent_case_start = ttk.Entry(bi, textvariable=self.var_case, width=24)
+        self.ent_case_start.pack(side="left", padx=(6, 0))
+        Tooltip(self.ent_case_start, "報表檔名和報表總覽會帶上案名，之後比較好找")
+        cv = tk.Canvas(box, width=28, height=28, bg=SURFACE, highlightthickness=0)
+        cv.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
+        cv.create_text(14, 14, text="4", fill="#ffffff", font=(UI_FONT, 10, "bold"))
+        cv.grid(row=5, column=0, pady=(14, 0), padx=(0, 12))
         tk.Label(box, text="開始檢查（辨識完會告訴你哪些頁要審核）", bg=SURFACE, font=(UI_FONT, 11), anchor="w"
-                 ).grid(row=4, column=1, columnspan=2, sticky="w", pady=(14, 0))
+                 ).grid(row=5, column=1, columnspan=2, sticky="w", pady=(14, 0))
         self.btn_start = ttk.Button(box, text="▶ 開始檢查", style="Accent.TButton", command=lambda: self.start(True))
-        self.btn_start.grid(row=4, column=3, sticky="e", pady=(14, 0))
+        self.btn_start.grid(row=5, column=3, sticky="e", pady=(14, 0))
         tk.Label(box, text="可以一次選好幾個檔案（按住 Ctrl），或按「選擇資料夾…」用整個資料夾；選過的下次打開會記住。",
                  bg=SURFACE, fg=TEXT2
-                 ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(18, 0))
+                 ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(18, 0))
         self.btn_tour = ttk.Button(box, text="第一次用？看操作導覽（1 分鐘）", style="Link.TButton",
                                    command=self.start_tour)
-        self.btn_tour.grid(row=6, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        self.btn_tour.grid(row=7, column=0, columnspan=4, sticky="w", pady=(10, 0))
         # 檔案數同時顯示在起步卡和步驟面板
         self.lbl_forms_n = _Multi(self.lbl_forms_n, self._sc_n[0])
         self.lbl_register_n = _Multi(self.lbl_register_n, self._sc_n[1])
@@ -1347,6 +1377,107 @@ class App(tk.Tk):
             ttk.Button(parent, text="瀏覽…", width=7, command=lambda: self._browse(var)).grid(row=r, column=2, pady=1)
         ttk.Button(parent, text="開啟", width=5,
                    command=lambda: self._open_folder(var)).grid(row=r, column=4, pady=1, padx=(4, 0))
+
+    # ---------- 這批的資訊（類別、案名、單號）
+    def _batch(self):
+        """{"kind": 指定的類別（自動判斷是空的）, "name": 案名, "no": 單號}"""
+        k = self.var_kind.get()
+        return {"kind": k if k in ("財產", "物品") else "", "name": self.var_case.get().strip(),
+                "no": self.var_docno.get().strip()}
+
+    def _kind(self):
+        """這批的類別：有指定用指定的；沒有就依清冊判斷（需求單對到的品項多數是哪種）。不知道是空字串。"""
+        forced = self._batch()["kind"]
+        if forced:
+            return forced
+        register = self.final[3] if self.final else self._label_register()
+        return core.guess_kind(self._forms() if self.results else [], register)
+
+    def _batch_text(self):
+        b = self._batch()
+        k = b["kind"] or (f"{self._kind()}（自動）" if self._kind() else KIND_AUTO)
+        name = b["name"] if len(b["name"]) <= 14 else b["name"][:13] + "…"
+        return f"{k}｜{name or '案名未填'}" + (f"｜單號 {b['no']}" if b["no"] else "")
+
+    def _batch_chip(self, parent):
+        """結果列右邊的「這批：財產｜案名」：點一下改。"""
+        bg = ttk.Style(self).lookup("TFrame", "background") or BG_APP
+        box = tk.Frame(parent, bg=bg)
+        box.pack(side="right", padx=(6, 14))
+        tk.Label(box, text="這批：", bg=bg, fg=TEXT2).pack(side="left")
+        n = tk.Label(box, text=self._batch_text(), bg=bg, fg=ACCENT, cursor="hand2")
+        n.pack(side="left")
+        n.bind("<Button-1>", lambda e: self.open_batch_dialog())
+        Tooltip(n, "這批的類別（財產／物品）、案名、單號；點一下修改")
+        return n
+
+    def _on_batch_change(self, *_):
+        self._layout["batch"] = self._batch()
+        if self._batch_after:
+            self.after_cancel(self._batch_after)
+        self._batch_after = self.after(400, self._batch_changed)  # 打字時等停下來
+
+    def _batch_changed(self):
+        if self._batch_after:
+            self.after_cancel(self._batch_after)
+        self._batch_after = None
+        self._save_layout()
+        self._refresh_batch()
+        if self.final:
+            ledger, _un, _probs, register = self.final
+            if ledger is not None:  # 單號改了：重新檢查殘值處理清冊是不是這批的
+                probs = core.ledger_self_check(ledger) + core.ledger_doc_check(ledger, self._batch()["no"])
+                self.final = (ledger, _un, probs, register)
+                self._refresh_ledger_tabs()
+            self._mark_dirty()
+            self._update_cards()
+
+    def _refresh_batch(self):
+        """類別或案名改了：更新「這批」的摘要和步驟說明（財產、物品在系統裡是不同頁面）。"""
+        if not hasattr(self, "panels"):
+            return
+        self.lbl_batch.configure(text=self._batch_text())
+        k = self._kind() or "物品"
+        for i, pp in enumerate(self.panels):
+            pp["desc"].configure(text=substeps_text(i, k))
+
+    def open_batch_dialog(self):
+        dlg = self._dialog("這批的資訊")
+        frm = ttk.Frame(dlg, padding=16)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="這批的資訊", font=(UI_FONT, 14, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(frm, text="改了馬上生效，下次打開沿用；按「開始新的一批」會清空。", style="Sub.TLabel"
+                  ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 12))
+        guess = core.guess_kind(self._forms() if self.results else [],
+                                self.final[3] if self.final else self._label_register())
+        rows = (("類別", ttk.Combobox(frm, textvariable=self.var_kind, values=(KIND_AUTO, "財產", "物品"),
+                                       state="readonly", width=12),
+                 "財產的單價和清冊的「列帳價值」比，物品和「單價」比；登錄清單、步驟說明也會跟著換。\n"
+                 + (f"自動判斷：依清冊，這批是{guess}。" if guess else "自動判斷：依清冊上對到的品項（還判斷不出來）。")),
+                ("案名", ttk.Entry(frm, textvariable=self.var_case, width=36),
+                 "報表檔名和報表總覽會帶上案名。"),
+                ("單號", ttk.Entry(frm, textvariable=self.var_docno, width=36),
+                 "登錄系統、建好減損異動單後才有，可以先空著（好幾個用「、」隔開）。\n"
+                 "第二輪比對時：空著會從殘值處理清冊自動填入；有填的話，殘值處理清冊不是這個單號會提醒你。\n"
+                 "查當時單號時，查到這批自己的單號會去掉。"))
+        self._batch_widgets = {}
+        for i, (label, w, hint) in enumerate(rows):
+            ttk.Label(frm, text=label).grid(row=2 + 2 * i, column=0, sticky="w", padx=(0, 10))
+            w.grid(row=2 + 2 * i, column=1, sticky="w")
+            ttk.Label(frm, text=hint, style="Sub.TLabel", justify="left"
+                      ).grid(row=3 + 2 * i, column=1, sticky="w", pady=(2, 10))
+            self._batch_widgets[label] = w
+        b = ttk.Frame(frm)
+        b.grid(row=9, column=0, columnspan=2, sticky="e")
+
+        def close():
+            self._batch_changed()  # 馬上套用，不等打字停下來
+            dlg.destroy()
+        ttk.Button(b, text="完成", style="Accent.TButton", command=close).pack(side="right")
+        dlg.protocol("WM_DELETE_WINDOW", close)
+        dlg.bind("<Return>", lambda e: close())
+        rows[1][1].focus_set()
+        return dlg
 
     def _folder_chip(self, parent, name, var, kind=None):
         """摘要：「名稱：檔名」或「名稱：N 個檔案」。滑鼠停著顯示完整路徑。
@@ -1921,7 +2052,7 @@ class App(tk.Tk):
         try:
             w, h = self.pw.winfo_width(), self.vp.winfo_height()
             if w < 100 or h < 100:  # 視窗還沒排好：只存快捷鍵，分隔線沿用上次
-                data = dict(self._layout, keys=self.keys, gestures=self.gestures)
+                data = dict(self._layout, keys=self.keys, gestures=self.gestures, batch=self._batch())
                 core.data_path(LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
                 return
             split = self._split_h if self._in_review else round(self.pw.sash_coord(0)[0] / w, 4)
@@ -1931,7 +2062,7 @@ class App(tk.Tk):
                     "fields_open": self._fields_open,
                     "folders_open": bool(self.folder_grid.winfo_ismapped()),
                     "keys": self.keys, "gestures": self.gestures, "inputs": self._layout.get("inputs") or {},
-                    "tour_done": bool(self._layout.get("tour_done"))}
+                    "batch": self._batch(), "tour_done": bool(self._layout.get("tour_done"))}
             core.data_path(LAYOUT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         except (OSError, tk.TclError):
             pass  # 記不住位置不影響使用
@@ -2054,6 +2185,7 @@ class App(tk.Tk):
         else:
             text, color = f"{what}，已載入 {len(ld.value or []):,} 筆", GREEN
         self.lbl_register_n.configure(text=text, foreground=color)
+        self._refresh_batch()  # 類別自動判斷看清冊
 
     def _on_register_loaded(self, key, error):
         ld = self.reg_cache.current()
@@ -2143,7 +2275,7 @@ class App(tk.Tk):
         if have and self.first_round:
             st[0] = done_txt
             sub[0] = "要審核" if pending else "完成 ✓"
-            ready = len(core.registration_list(effs, self.final[3], self.ov)[1])
+            ready = len(core.registration_list(effs, self.final[3], self.ov, self._batch()["kind"])[1])
             n_done = sum(1 for f in self._forms() if self.ov.is_registered(f) and not self.ov.is_excluded(f))
             st[1] = f"可登錄 {ready} 頁" + (f"｜已登錄 {n_done} 頁" if n_done else "") + \
                 (f"｜無法登錄 {notreg} 頁" if notreg else "") + ("｜清單已複製" if self.copied else "")
@@ -2336,7 +2468,8 @@ class App(tk.Tk):
         if not messagebox.askokcancel(
                 "開始新的一批",
                 "畫面上這批的結果會清掉，回到第一步。\n"
-                "需求單掃描、殘值處理清冊要重新選檔案；清冊沿用。\n\n"
+                "需求單掃描、殘值處理清冊要重新選檔案；清冊沿用。\n"
+                "這批的資訊（案名、單號）清空，類別改回自動判斷。\n\n"
                 "報表、人工確認紀錄和所有檔案都不會刪。", parent=self):
             return
         if self.final and self.dirty:  # 標記過但還沒更新報表：先存好
@@ -2347,7 +2480,10 @@ class App(tk.Tk):
             inputs[kind] = ""  # 空字串＝要重新選（下次打開也一樣）
             var.set("")
         inputs.pop("forms_list", None)  # v1.6 的需求單清單（已拿掉）
-        self._save_layout()
+        self.var_kind.set(KIND_AUTO)
+        self.var_case.set("")
+        self.var_docno.set("")
+        self._batch_changed()
         self.btn_report.configure(state="disabled", text="開啟報表")
         self.lbl_prog.configure(text="新的一批：請選需求單掃描檔")
         self.pbar.configure(value=0, maximum=1)
@@ -2557,12 +2693,12 @@ class App(tk.Tk):
         details = [d for i in idxs for d in self.results[i][1]]
         rows, details = core.apply_overrides(rows, details, self.ov)
         forms = [r[0] for r in rows]
-        out = core.default_report_path(self.first_round)
+        out = core.default_report_path(self.first_round, self._batch()["name"])
         self.config(cursor="watch")
         self.update_idletasks()
         try:
             core.write_report(out, forms, ledger, rows, details, self_probs, self.ov, register,
-                              first_round=self.first_round)
+                              first_round=self.first_round, batch=dict(self._batch(), kind=self._kind()))
         finally:
             self.config(cursor="")
         self.report = out
@@ -2618,7 +2754,7 @@ class App(tk.Tk):
             messagebox.showinfo("請先做第一輪檢查", "登錄清單用第一輪檢查的結果產生，請先按「① 開始檢查」。")
             return
         rows = [r for r, _ in self._all_eff()]
-        text, included, skipped, kind = core.registration_list(rows, self.final[3], self.ov)
+        text, included, skipped, kind = core.registration_list(rows, self.final[3], self.ov, self._batch()["kind"])
         if not included:
             n_done = sum(1 for _r, why in skipped if why.startswith("已經登錄過"))
             messagebox.showwarning("沒有可以登錄的", "目前沒有可以登錄的需求單。" +
@@ -2753,12 +2889,13 @@ class App(tk.Tk):
         dlg = self._dialog("查當時單號")
         frm = ttk.Frame(dlg, padding=14)
         frm.pack(fill="both", expand=True)
-        self._lookup_where = where = "物品管理 › 異動單列表（入帳/取消入帳）"
+        k = self._kind() or "物品"
+        self._lookup_where = where = f"{k}管理 › 異動單列表（入帳/取消入帳）"
         ttk.Label(frm, text=f"已複製，請至「{where}」", font=(UI_FONT, 15, "bold")).pack(anchor="w")
         ttk.Label(frm, text=f"{n} 筆（無法登錄、已減損共 {pages} 頁）的編號、分號已在剪貼簿",
                   font=(UI_FONT, 10, "bold")).pack(anchor="w", pady=(4, 0))
         ttk.Label(frm, style="Sub.TLabel", justify="left", text=(
-            "1. 到財產系統「物品管理」的異動單列表頁，切到「入帳/取消入帳」分頁。\n"
+            f"1. 到財產系統「{k}管理」的異動單列表頁，切到「入帳/取消入帳」分頁。\n"
             "2. 點「報廢批次登錄」書籤，按「從剪貼簿貼上」，再按「開始查詢」。\n"
             "3. 查完按書籤的「複製結果」，貼在下面（Ctrl+V），按「匯入」。單號會寫進報表的「無法登錄」工作表。")
                   ).pack(anchor="w", pady=(2, 6))
@@ -2797,7 +2934,8 @@ class App(tk.Tk):
             messagebox.showwarning("讀不到內容", "沒有讀到「編號 分號 單號」，請確認貼上的是書籤「複製結果」的內容。", parent=parent)
             return False
         reduced = [r[0] for r, _ in self._all_eff() if r[2] == REDUCED]
-        found, empty, missing = core.apply_lookup_results(self._forms(), results, self.ov, reduced)
+        found, empty, missing = core.apply_lookup_results(self._forms(), results, self.ov, reduced,
+                                                          own=self._batch()["no"])
         self._refresh_notreg_tab()
         self._update_cards()
         self._mark_dirty()
@@ -4191,7 +4329,16 @@ class App(tk.Tk):
                 self._show(idx)
         elif kind == "done":
             _, ledger, unmatched, self_probs, register = ev
+            filled = ""
+            if ledger is not None:
+                nos = core.ledger_doc_nos(ledger)
+                if not self._batch()["no"] and len(nos) == 1:  # 單號還沒填：用殘值處理清冊上的
+                    self.var_docno.set(nos[0])
+                    self._batch_changed()
+                    filled = f"；單號 {nos[0]} 已從殘值處理清冊填入「這批的資訊」"
+                self_probs = list(self_probs) + core.ledger_doc_check(ledger, self._batch()["no"])
             self.final = (ledger, unmatched, self_probs, register)
+            self._refresh_batch()  # 自動判斷的類別：比對完才知道
             self._refresh_ledger_tabs()
             self.lbl_prog.configure(text="產生 Excel 報表…")
             self.update_idletasks()
@@ -4200,7 +4347,7 @@ class App(tk.Tk):
             failed = sum(1 for f in self._forms() if f.error)
             failed_txt = f"，{failed} 頁辨識失敗（已標成需確認，再執行一次會重試）" if failed else ""
             self.lbl_prog.configure(
-                text=f"完成 {self.done_pages} 頁{reused}，{fmt_secs(time.time() - self.t0)}，已產生報表{failed_txt}")
+                text=f"完成 {self.done_pages} 頁{reused}，{fmt_secs(time.time() - self.t0)}，已產生報表{failed_txt}{filled}")
             self._finish_buttons()
             self._update_chips()
             self._update_action_buttons()
