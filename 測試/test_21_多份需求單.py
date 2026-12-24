@@ -1,5 +1,5 @@
-"""需求單掃描可以加入好幾份（開畫面）：預載一份、按「加入多份…」加入檔案、自由勾選要比對哪幾份，
-換了勾選就從第 1 步重跑，和「比對新文件」共用同一份清單，下次打開記得。只用假資料。"""
+"""需求單掃描選好幾份（開畫面）：沒選過只用預設資料夾裡最新的一份；按住 Ctrl 選好幾個檔案；
+點步驟 1 的檔名、「比對新文件」開的都是同一個選檔視窗；下次打開記得選的檔案。只用假資料。"""
 import json
 import os
 import shutil
@@ -11,13 +11,21 @@ app, ui = u.app, u.ui
 scan = u.w / "需求單掃描"
 other = u.w / "別的地方"
 other.mkdir()
-third = other / "第三份.pdf"
+third, fourth = other / "第三份.pdf", other / "第四份.pdf"
 shutil.copy(HARD_PDF, third)
-same = other / FORMS_PDF.name  # 和資料夾裡的同名
-shutil.copy(FORMS_PDF, same)
-(other / "壞掉.pdf").write_bytes(b"not a pdf")
+shutil.copy(FORMS_PDF, fourth)
+new = other / "新的一批.pdf"
+shutil.copy(HARD_PDF, new)
 answer = {}
-ui.filedialog.askopenfilenames = lambda *a, **k: tuple(map(str, answer.pop("many", ())))
+picked = []
+
+
+def many(*a, **k):
+    picked.append(k.get("title", ""))
+    return tuple(map(str, answer.pop("many", ())))  # 沒指定＝按取消
+
+
+ui.filedialog.askopenfilenames = many
 
 
 def label():
@@ -28,115 +36,55 @@ def files():
     return sorted({app.results[i][0][0].file for i in app.results})
 
 
-def ticks():
-    return [(p.name, on) for p, on in app.fl["rows"]]
-
-
-def tick(i):
-    u.click_row(app.fl["tree"], str(i), col="#2")
-    u.pump(200)
-
-
-def dlg_open():
-    return app.fl["dlg"].winfo_exists()
-
-
 def s0(u):
-    section("沒選過：資料夾裡有好幾份，只先載入最新的一份")
+    section("沒選過：預設資料夾裡有好幾份，只用最新的一份")
     os.utime(scan / FORMS_PDF.name, (2_000_000_000, 2_000_000_000))
-    app.form_list = []  # 上面改了檔案時間：當成剛打開
     app._refresh_counts_of_inputs()
-    eq([p.name for p in app._form_files()], [FORMS_PDF.name], "只勾最新的一份")
+    eq([p.name for p in app._form_files()], [FORMS_PDF.name], "只用最新的一份")
     has(label(), FORMS_PDF.name, "起步卡寫檔名")
-    has(label(), "清單共 2 份", "也寫清單有幾份")
+    has(label(), "最新的一份", "也寫這是資料夾裡最新的一份")
+    os.utime(scan / HARD_PDF.name, (2_100_000_000, 2_100_000_000))
+    app._refresh_counts_of_inputs()
+    eq([p.name for p in app._form_files()], [HARD_PDF.name], "放進更新的掃描檔：改用那一份")
+    check(not hasattr(app, "btn_more_forms") and not hasattr(app, "open_forms"), "沒有「加入多份…」勾選清單")
 
-    section("「加入多份…」：加入檔案、勾選")
-    u.click(app.btn_more_forms)
-    u.pump(400)
-    eq(sorted(ticks()), sorted([(FORMS_PDF.name, True), (HARD_PDF.name, False)]), "列出兩份，勾一份")
-    fl = app.fl
-    answer["many"] = [third, other / "壞掉.pdf"]
-    u.click(fl["btn_add"])
-    u.pump(300)
-    eq(len(fl["rows"]), 4, "一次加入兩個檔案")
-    eq(ticks()[2:], [("第三份.pdf", True), ("壞掉.pdf", False)], "加入的自動勾；打不開的不勾")
-    tick(3)
-    eq(ticks()[3][1], False, "打不開的點了也不會勾")
-    has(fl["lbl"].cget("text"), "勾了 2 份，共 6 頁", "寫勾了幾份、幾頁")
-    eq(fl["btn_ok"].cget("text"), "確定", "還沒檢查過：按確定只記住")
-    u.shot("選擇需求單.png", dlg=fl["dlg"])
-    u.click(fl["btn_none"])
-    eq(str(fl["btn_ok"]["state"]), "disabled", "一份都沒勾不能按確定")
-    first = next(i for i, (p, _k) in enumerate(fl["rows"]) if p.name == FORMS_PDF.name)
-    tick(first)
-
-    section("同名的兩份不能一起勾")
-    answer["many"] = [same]
-    u.click(fl["btn_add"])
-    u.pump(200)
-    has(fl["lbl"].cget("text"), "檔名都是", "說明原因")
-    eq(str(fl["btn_ok"]["state"]), "disabled", "不能按確定")
-    fl["tree"].selection_set("3", "4")  # 壞掉的、同名的
-    u.click(fl["btn_del"])
-    u.pump(200)
-    eq(len(fl["rows"]), 3, "從清單移除選到的兩列")
-    check(same.exists(), "檔案沒有被刪除")
-    tick(2)
-    u.click(fl["btn_ok"])
-    u.pump(300)
-    check(not dlg_open(), "視窗關掉")
-    has(label(), "勾了 2 份（清單共 3 份）", "起步卡寫勾了幾份")
-    eq(len(app.results), 0, "還沒按開始檢查，不會自己跑")
+    section("按住 Ctrl 選好幾個")
+    answer["many"] = [fourth, third]
+    app.btn_choose_forms.invoke()
+    has(picked[-1], "Ctrl", "選檔視窗說可以按住 Ctrl 選好幾個")
+    eq([p.name for p in app._form_files()], ["第三份.pdf", "第四份.pdf"], "用選的兩份（依檔名排序）")
+    has(label(), "2 個 PDF", "起步卡寫 2 個 PDF")
+    check("最新的一份" not in label(), "自己選的：不寫「最新的一份」")
     u.start(True, s1)
 
 
 def s1(u):
-    section("只比對勾的那幾份")
-    eq(files(), sorted([FORMS_PDF.name, "第三份.pdf"]), "兩份都在，沒勾的不在")
+    section("只比對選的那幾份")
+    eq(files(), ["第三份.pdf", "第四份.pdf"], "兩份都比對，預設資料夾裡的不算")
     eq(len(app.results), 6, "6 頁")
-    i = next(i for i in app.results if app.results[i][0][0].file == FORMS_PDF.name and app._row_status(i) in (ui.DIFF, ui.CHECK))
-    u.select(i)
-    u.click(app.btn_mark_page)
-    app.marked = app.results[i][0][0].page
 
-    section("步驟 1 點檔名：改勾選就重新檢查")
+    section("步驟 1 點檔名：開同一個選檔視窗")
     app._view_step(0)
     u.pump(300)
-    u.click(app.lbl_forms_n.widgets[0])
-    u.pump(400)
-    check(dlg_open(), "打開同一個視窗")
-    eq(app.fl["btn_ok"].cget("text"), "確定", "沒改勾選：不用重跑")
-    tick(2)
-    has(app.fl["btn_ok"].cget("text"), "重新檢查", "改了勾選：按鈕寫會重新檢查")
-    u.click(app.fl["btn_ok"])
+    n = len(picked)
+    u.click(app.lbl_forms_n.widgets[0])  # 選檔視窗按取消
     u.pump(300)
+    eq(len(picked), n + 1, "跳出選需求單的視窗")
+    eq(files(), ["第三份.pdf", "第四份.pdf"], "按取消：結果不變")
+    eq([p.name for p in app._form_files()], ["第三份.pdf", "第四份.pdf"], "按取消：選的檔案不變")
+
+    section("比對新文件：選好就從第 1 步重跑")
+    answer["many"] = [new]
+    u.click(app.btn_new)
     u.wait_done(s2)
 
 
 def s2(u):
-    eq(files(), [FORMS_PDF.name], "只剩勾的那一份")
-    f = next(r[0][0] for r in app.results.values() if r[0][0].page == app.marked)
-    check(app.ov.was_checked(f), "之前的標記還在")
-
-    section("比對新文件：新的那份單獨勾，舊的留在清單")
-    new = u.w / "新的一批.pdf"
-    shutil.copy(HARD_PDF, new)
-    answer["many"] = [new]
-    u.click(app.btn_new)
-    u.wait_done(s3)
-
-
-def s3(u):
-    eq(files(), ["新的一批.pdf"], "只比對新的")
-    eq([(p.name, k) for p, k in app.form_list if k], [("新的一批.pdf", True)], "只勾新的")
-    eq(len(app.form_list), 4, "舊的三份還在清單，可以再勾回來")
-    section("下次打開記得清單和勾選")
-    saved = json.loads((core.HERE / core.DATA_DIR / core.LAYOUT_FILE).read_text(encoding="utf-8"))["inputs"]
-    rows = ui.App._load_form_list(saved)
-    eq([(p.name, k) for p, k in rows], [(p.name, k) for p, k in app.form_list], "介面設定讀回來一樣")
-    (u.w / "新的一批.pdf").unlink()
-    rows = ui.App._load_form_list(saved)
-    eq((len(rows), sum(k for _p, k in rows)), (3, 1), "勾的檔案不見了：拿掉，改勾一份")
+    eq(files(), ["新的一批.pdf"], "只比對新選的")
+    section("下次打開記得選的檔案")
+    saved = json.loads(core.data_path(core.LAYOUT_FILE).read_text(encoding="utf-8"))["inputs"]
+    eq(saved.get("forms"), str(new), "介面設定記下選的檔案")
+    check("forms_list" not in saved, "沒有存需求單清單")
     u.close()
 
 

@@ -107,11 +107,7 @@ def r2(u):
     check(ov_file.exists() and app.ov.fixed, "人工確認紀錄沒有刪")
     check(ledger_pdf.exists() and any((u.w / "需求單掃描").iterdir()), "掃描檔、殘值處理清冊檔沒有動")
 
-    eq([on for _p, on in app.form_list], [False] * len(app.form_list), "做過的需求單留在清單裡，都沒勾")
-    check(app.form_list, "清單還在，可以再勾回來")
-
     section("下次打開：還是要重新選")
-    eq([on for _p, on in ui.App._load_form_list(saved_inputs())], [False] * len(app.form_list), "清單讀回來也都沒勾")
     eq(app._layout.get("inputs", {}).get("forms"), "", "介面設定的 forms 是空的")
 
     section("沒選就按開始檢查：直接跳出選檔視窗")

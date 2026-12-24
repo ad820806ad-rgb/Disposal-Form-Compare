@@ -103,7 +103,7 @@ def s3(u):
     has(picked[-1], "好幾個", "選檔視窗說可以選好幾個")
     eq(app.var_forms.get(), ui.PATH_SEP.join(str(other / n) for n in ("另一份需求單.pdf", "這次的需求單.pdf")),
        "記下兩個檔案（依檔名排序）")
-    has(app._sc_n[0].cget("text"), "勾了 2 份", "起步卡顯示勾了幾份")
+    has(app._sc_n[0].cget("text"), "2 個 PDF", "起步卡顯示選了幾個")
     saved = json.loads(core.data_path(core.LAYOUT_FILE).read_text(encoding="utf-8"))["inputs"]["forms"]
     eq(saved, app.var_forms.get(), "好幾個檔案也記在介面設定")
     u.start(True, s4)
@@ -119,11 +119,11 @@ def s4(u):
     app.btn_choose_forms_dir.invoke()  # 起步卡已收起：直接按
     has(picked[-1], "資料夾", "開的是選資料夾的視窗")
     eq(app.var_forms.get(), str(forms_dir), "記下資料夾")
-    has(app._sc_n[0].cget("text"), "勾了 2 份", "資料夾裡的 PDF 全部用")
-    eq([p.parent for p in app._form_files()], [forms_dir] * 2, "之前選的檔案留在清單，不勾")
+    has(app._sc_n[0].cget("text"), "2 個 PDF", "資料夾裡的 PDF 全部用")
+    eq([p.parent for p in app._form_files()], [forms_dir] * 2, "只用資料夾裡的，之前選的檔案不算")
     shutil.copy(FORMS_PDF, forms_dir / "後來放的.pdf")
     app._refresh_counts_of_inputs()
-    has(app._sc_n[0].cget("text"), "勾了 3 份", "之後放進資料夾的也會用到")
+    has(app._sc_n[0].cget("text"), "3 個 PDF", "之後放進資料夾的也會用到")
     section("清冊：還沒選過、預設資料夾裡有好幾個時不讀，要先選")
     reg_dir = u.w / "清冊"
     shutil.copy(next(reg_dir.iterdir()), reg_dir / "另一種清冊.xlsx")
