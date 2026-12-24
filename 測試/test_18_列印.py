@@ -117,13 +117,22 @@ u.ui.printing.can_duplex = lambda p: p != "單面機"
 u.ui.printing.print_pdf = fake_print
 
 
+def r0(u):
+    u.start(True, lambda u: u.start(False, r1))
+
+
 def r1(u):
+    section("位置：第二輪比對完才出現")
+    check(app.btn_print.master is app.panels[4]["btns"], "在第 5 步（第二輪比對）")
+    u.step(3)
+    check(not app.btn_print.winfo_ismapped(), "第 4 步（下載殘值處理清冊）沒有列印")
+    u.step(4)
+    check(app.btn_print.winfo_ismapped(), "第二輪比對完：第 5 步出現「列印殘值處理清冊…」")
     section("視窗")
     (u.w / "殘值處理清冊" / "壞檔.pdf").write_bytes(b"x")
     marked2 = u.w / "殘值處理清冊" / "第二份.pdf"
     marked2.write_bytes(marked.read_bytes())
     app._refresh_counts_of_inputs()
-    u.step(3)
     n = len(u.dialogs())
     u.click(app.btn_print)
     dlg = u.wait_dialog(n)
@@ -158,5 +167,5 @@ def r1(u):
     u.close()
 
 
-u.run(r1)
+u.run(r0)
 finish()

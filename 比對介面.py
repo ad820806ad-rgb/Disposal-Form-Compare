@@ -96,11 +96,11 @@ SUBSTEPS = [
      "到「{k}管理 › 異動單列表（入帳/取消入帳）」，點書籤按「從剪貼簿貼上」→「開始查詢」",
      "查完按書籤的「複製結果」，回到程式匯入"],
     ["從財產系統下載{k}殘值處理清冊 PDF",
-     "按「選擇殘值處理清冊…」選下載的 PDF（可以選好幾個，或按「選擇資料夾…」）",
-     "要印紙本：按「列印殘值處理清冊…」（A4 橫向、雙面、彩色都設好了）"],
+     "按「選擇殘值處理清冊…」選下載的 PDF（可以選好幾個，或按「選擇資料夾…」）"],
     ["按「開始比對」",
      "按「開始審核」：已登錄卻不在殘值處理清冊上的是不一致；殘值處理清冊上有、沒有對到的列在「殘值處理清冊未對應」",
      "按「紙本排序…」，照殘值處理清冊的順序排紙本",
+     "要印紙本：按「列印殘值處理清冊…」（A4 橫向、雙面、彩色都設好了）",
      "按「開啟報表」看結果"],
 ]
 
@@ -853,8 +853,8 @@ class App(tk.Tk):
                                           command=lambda: self._choose_file("ledger"))
         self.btn_open_ledger.pack(side="right", padx=(8, 0))
         Tooltip(self.btn_open_ledger, "選從財產系統下載的殘值處理清冊 PDF（可以按住 Ctrl 選好幾個）")
-        self.btn_print = ttk.Button(P[3], text="列印殘值處理清冊…", command=self.open_print)
-        self.btn_print.pack(side="right", padx=(8, 0))
+        # 列印：第二輪比對完才出現（確認殘值處理清冊沒問題再印），和紙本排序放在一起
+        self.btn_print = ttk.Button(P[4], text="列印殘值處理清冊…", command=self.open_print)
         Tooltip(self.btn_print, "把選的殘值處理清冊印出來，設定都選好了：\n" + printing.SETTINGS)
         self.btn_round2 = ttk.Button(P[4], text="▶ 開始比對", style="Accent.TButton", command=lambda: self.start(False))
         self.btn_round2.pack(side="right", padx=(8, 0))
@@ -2333,10 +2333,17 @@ class App(tk.Tk):
         can_sort = have and not self.first_round and not running and bool(self.final and self.final[0])
         if can_sort and not self.btn_sort.winfo_manager():
             self.btn_sort.pack(side="right", padx=(8, 0))
+            self.btn_print.pack(side="right", padx=(8, 0))
             self.btn_new_batch.pack(side="right", padx=(8, 0))
         elif not can_sort and self.btn_sort.winfo_manager():
             self.btn_sort.pack_forget()
+            self.btn_print.pack_forget()
             self.btn_new_batch.pack_forget()
+        if self.winfo_width() > 100 and not getattr(self, "_wrap_job", None):  # 按鈕多了、少了：說明文字換行的寬度跟著改
+            def wrap():
+                self._wrap_job = None
+                self._wrap_desc()
+            self._wrap_job = self.after_idle(wrap)
         self.btn_round1.configure(state=can_run)
         self.btn_round2.configure(state=can_run)
         ok1 = have and self.first_round and not running
@@ -5101,9 +5108,11 @@ class App(tk.Tk):
         if self._in_review:
             self._size_review_panel()
 
-    def _wrap_desc(self, w):
+    def _wrap_desc(self, w=None):
+        """步驟說明換行的寬度：扣掉右邊按鈕實際的寬度（第 5 步比對完多了好幾個按鈕）。"""
+        w = w or self.winfo_width()
         for p in self.panels:
-            p["desc"].configure(wraplength=max(260, w - 640))
+            p["desc"].configure(wraplength=max(260, w - p["btns"].winfo_reqwidth() - 120))
 
     def _review_width(self):
         return int(min(460, max(340, self.winfo_width() * 0.3)))
