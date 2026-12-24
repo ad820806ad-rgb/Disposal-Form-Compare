@@ -72,14 +72,19 @@ _ONE_AS_DASH = re.compile(r"(?<=[0-9A-Za-z])[一ㄧ](?=[0-9A-Za-z])")
 _ONE_DASH_EQ = str.maketrans({"一": "-", "ㄧ": "-"})
 
 
+# 長得像「.」的字一律當成「.」（全形．、小型﹒ NFKC 就會變半形；這些不會）：
+# 句號。｡、間隔號‧·・･、圓點•∙⋅（手寫的小數點、型號裡的點常被辨識成這些）
+_DOT_MAP = str.maketrans({c: "." for c in "。｡‧·・･•∙⋅"})
+
+
 def norm_dash(s: str) -> str:
     """把各種「-」統一成半形 -（先做 NFKC，全形英數字才會變半形）。"""
     return _ONE_AS_DASH.sub("-", _DASH_RE.sub("-", s))
 
 
 def norm_text(s: str | None) -> str:
-    """文字欄位比較用：全形轉半形、各種「-」統一、去空白、英文轉大寫。"""
-    s = norm_dash(unicodedata.normalize("NFKC", s or ""))
+    """文字欄位比較用：全形轉半形、各種「-」「.」統一、去空白、英文轉大寫。"""
+    s = norm_dash(unicodedata.normalize("NFKC", s or "").translate(_DOT_MAP))
     return re.sub(r"\s+", "", s).upper()
 
 
@@ -110,7 +115,7 @@ def norm_code(s: str | None) -> str:
 
 
 def parse_number(s: str | None):
-    s = unicodedata.normalize("NFKC", s or "").translate(_DIGIT_FIX)
+    s = unicodedata.normalize("NFKC", s or "").translate(_DOT_MAP).translate(_DIGIT_FIX)
     s = re.sub(r"[,\s元$]", "", s)
     m = re.search(r"-?\d+(\.\d+)?", s)
     return float(m.group()) if m else None
@@ -167,8 +172,65 @@ class LedgerItem:
         return match_key(self.item_id, self.sub_no)
 
 
+# 殘值處理清冊的「編號-分號」：物品寫「-」，財產寫「/」（999999999/0000123）；編號本身可以有「-」，最後一段是分號
+_LEDGER_CODE = re.compile(r"([0-9A-Za-z][0-9A-Za-z-]*)[/-](\d+)")
+# 沒有標題列時的欄位位置（物品殘值處理清冊：物品性質｜編號-分號/名稱/廠牌型式｜購置日期｜數量｜單價｜總價）：(欄, 格子裡第幾行)
+_LEDGER_DEFAULT_COLS = {"code": (1, 0), "date": (2, 0), "qty": (3, 0), "unit": (4, 0), "total": (5, 0)}
+
+
+def _cell_lines(c):
+    return [ln.strip() for ln in (c or "").split("\n") if ln.strip()]
+
+
+def _ledger_cols(row):
+    """標題列 → 每個欄位在 (第幾欄, 格子裡第幾行)；不是標題列回傳 None。
+    財產、物品的殘值處理清冊排法不同，所以照標題找，不照固定位置。財產的一格疊好幾個值
+    （「報廢…價值／列帳價值／帳面價值 (單價)」「減損原因／帳面價值 (總價)」），單價、總價取「帳面價值」那一行
+    （數量 × 單價 ＝ 總價 的自我檢查才對得起來）。標題的「(單價)」「(總價)」那一行只是註記，資料沒有對應的行。"""
+    cells = [[re.sub(r"\s+", "", unicodedata.normalize("NFKC", ln)) for ln in _cell_lines(c)] for c in row]
+    code = next((i for i, ls in enumerate(cells) if any("編號" in ln for ln in ls)), None)
+    if code is None:
+        return None
+
+    def find(words, prefer=None, skip=()):
+        for i, ls in enumerate(cells):
+            text = "".join(ls)
+            if i <= code or not any(w in text for w in words) or any(s in text for s in skip):
+                continue
+            real = [ln for ln in ls if not re.fullmatch(r"\(.*\)", ln)]
+            li = next((k for k, ln in enumerate(real) if ln == prefer), 0) if prefer else 0
+            return i, li
+        return None
+    cols = {"code": (code, 0),
+            "date": find(("購置日期", "取得日期", "購置", "取得")),
+            "qty": find(("數量",)),
+            "unit": find(("(單價)", "單價"), "帳面價值", ("變賣", "處理方式")),
+            "total": find(("(總價)", "總價", "總值", "金額"), "帳面價值", ("變賣", "處理方式"))}
+    for k, d in (("date", 1), ("qty", 2), ("unit", 3), ("total", 4)):
+        if cols[k] is None:
+            cols[k] = (code + d, 0)
+    return cols
+
+
+def _ledger_code(cell):
+    """格子裡找「編號-分號」那一行（前面可能還有「動產」之類的字）。回傳 (編號, 分號, 後面的行) 或 None。"""
+    lines = _cell_lines(cell)
+    flat = [unicodedata.normalize("NFKC", ln).replace(" ", "") for ln in lines]
+    for k, ln in enumerate(flat):
+        # 編號、分號分成兩行（「3140101-03」下一行「-0000123」或「0000123」）：先看這種，
+        # 不然財產編號本身的「-03」會被當成分號
+        nxt = flat[k + 1] if k + 1 < len(flat) else ""
+        if re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z-]*", ln) and re.search(r"\d", ln) and re.fullmatch(r"[/-]?\d{7}", nxt):
+            return ln.strip("-"), nxt.lstrip("/-"), lines[k + 2:]
+        m = _LEDGER_CODE.fullmatch(ln)
+        if m and re.search(r"\d", m.group(1)):
+            return m.group(1), m.group(2), lines[k + 1:]
+    return None
+
+
 def read_ledger(path: Path) -> list[LedgerItem]:
     items = []
+    cols = dict(_LEDGER_DEFAULT_COLS)
     with pdfplumber.open(path) as pdf:
         for pno, page in enumerate(pdf.pages, 1):
             text = page.extract_text() or ""
@@ -176,28 +238,75 @@ def read_ledger(path: Path) -> list[LedgerItem]:
             doc_no = m.group(1) if m else ""
             for table in page.extract_tables():
                 for row in table:
-                    if not row or len(row) < 6:
+                    if not row:
                         continue
-                    cell = (row[1] or "").strip()
-                    lines = [ln.strip() for ln in cell.split("\n") if ln.strip()]
-                    if not lines:
+                    head = _ledger_cols(row)
+                    if head is not None:  # 標題列：之後的列（含下一頁沒有標題的表格）照這個位置讀
+                        cols = head
                         continue
-                    m = re.fullmatch(r"(.+)-(\d+)", lines[0].replace(" ", ""))
-                    if not m:
+
+                    def val(k):
+                        c, li = cols[k]
+                        ls = _cell_lines(row[c]) if c < len(row) else []
+                        return ls[li] if li < len(ls) else ""
+                    found = _ledger_code(row[cols["code"][0]] if cols["code"][0] < len(row) else "")
+                    if found is None:  # 編號不在預期的欄：整列找
+                        found = next((f for f in map(_ledger_code, row) if f), None)
+                    if found is None:
                         continue
-                    rest = lines[1:]
-                    name = rest[0] if rest else ""
-                    bm = rest[-1] if len(rest) >= 2 else ""
-                    qty_lines = (row[3] or "").split("\n")
+                    item_id, sub_no, rest = found
+                    # 名稱一行（「名稱/別名」，沒有別名時結尾是「/」）；廠牌/型式太長會折成好幾行，接起來
+                    name = rest[0].rstrip("/") if rest else ""
+                    bm = "".join(rest[1:])
                     items.append(LedgerItem(
                         file=path.name, page=pno, doc_no=doc_no,
-                        item_id=norm_code(m.group(1)), sub_no=norm_code(m.group(2)),
+                        item_id=norm_code(item_id), sub_no=norm_code(sub_no),
                         name=name, brand_model=bm, name_cell="\n".join(rest),
-                        buy_date=(row[2] or "").split("\n")[0].strip(),
-                        qty=qty_lines[0].strip(),
-                        unit_price=(row[4] or "").strip(), total=(row[5] or "").strip(),
+                        buy_date=val("date"), qty=val("qty"), unit_price=val("unit"), total=val("total"),
                     ))
     return items
+
+
+# 診斷用：讀不到品項時，把檔案結構（標題、表格的欄位排法）複製給開發者看；數字、英文、品名都遮掉，只留標題常用字
+_LAYOUT_WORDS = sorted("""財產 物品 動產 不動產 編號 分號 名稱 別名 廠牌 型式 規格 購置 取得 日期 數量 單位 單價 總價 總值 金額 帳面 列帳
+價值 減損 原因 使用 年限 可報廢 處理 方式 預估 變賣 收入 性質 殘值 清冊 單號 案名 頁次 公務用 區分 類別 土地 房屋 建築 用途
+存置 地點 保管 報廢 廢棄 銷毀 備註 合計 小計 共 頁""".split(), key=len, reverse=True)
+
+
+def _mask(s: str) -> str:
+    out, i = [], 0
+    s = unicodedata.normalize("NFKC", s or "")
+    while i < len(s):
+        w = next((w for w in _LAYOUT_WORDS if s.startswith(w, i)), None)
+        if w:
+            out.append(w)
+            i += len(w)
+            continue
+        c = s[i]
+        out.append("9" if c.isdigit() else "A" if c.isascii() and c.isalpha() else "〇" if re.match(_CJK, c) else c)
+        i += 1
+    return "".join(out)
+
+
+def ledger_layout_text(path: Path, pages: int = 2, rows: int = 4) -> str:
+    """殘值處理清冊的結構（遮掉內容）：每頁前幾行文字、每個表格前幾列。給「讀不到品項」時複製用。"""
+    lines = [f"# 殘值處理清冊結構（數字→9、英文→A、品名等文字→〇）"]
+    try:
+        with pdfplumber.open(path) as pdf:
+            lines.append(f"頁數 {len(pdf.pages)}")
+            for pno, page in enumerate(pdf.pages[:pages], 1):
+                text = [ln for ln in (page.extract_text() or "").splitlines() if ln.strip()]
+                lines.append(f"== 第 {pno} 頁，文字前 6 行：")
+                lines += ["  " + _mask(ln) for ln in text[:6]]
+                tables = page.extract_tables()
+                lines.append(f"  表格 {len(tables)} 個")
+                for ti, table in enumerate(tables):
+                    lines.append(f"  -- 表格 {ti + 1}（{len(table)} 列）")
+                    for row in table[:rows]:
+                        lines.append("    " + " ｜ ".join(_mask(c or "").replace("\n", "⏎") for c in row))
+    except Exception as e:  # 診斷本身失敗也要給得出東西
+        lines.append(f"讀取失敗：{type(e).__name__}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- 財產／物品清冊（系統匯出的 Excel）
@@ -210,12 +319,12 @@ REGISTER_COLUMNS = {
     "名稱": ["財產名稱", "物品名稱"],
     "廠牌": ["廠牌"],
     "型式": ["型式規格", "型式"],
-    "單價": ["單價", "帳面價值", "列帳價值", "原值", "取得價值"],  # 物品清冊；財產清冊看 REGISTER_PRICE
+    "單價": ["帳面價值", "單價", "列帳價值", "原值", "取得價值"],  # 物品清冊；財產清冊看 REGISTER_PRICE
     "購置日期": ["購置日期"],
     "入帳日期": ["入帳日期"],
 }
-# 需求單上的單價（折舊前）要和清冊哪一欄比：財產清冊沒有「單價」欄，看「列帳價值」；
-# 「帳面價值」多半是折舊後的，財產清冊最後才用
+# 需求單上的單價要和清冊哪一欄比：物品清冊看「帳面價值」；
+# 財產清冊看「列帳價值」（折舊前），財產的「帳面價值」多半是折舊後的，最後才用
 REGISTER_PRICE = {
     "財產": ["列帳價值", "單價", "原值", "取得價值", "帳面價值"],
     "物品": REGISTER_COLUMNS["單價"],
@@ -1079,6 +1188,8 @@ def same(fname, x, y):
         return OK
     if fname == "名稱" and (b.startswith(a + "/") or a.startswith(b + "/")):  # 「名稱/別名」
         return OK
+    if a and b and (a.replace(".", "") == b.replace(".", "") or a.replace(",", ".") == b.replace(",", ".")):
+        return CHECK  # 只差一個「.」（辨識漏掉或讀成「,」）：要人確認
     if a and b and near(a, b):
         return CHECK  # 近似：多半是辨識錯字，要人確認（不自動當成一致）
     return DIFF

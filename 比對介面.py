@@ -364,14 +364,17 @@ def worker(first_round, form_files, ledger_files, register_files, ov: core.Overr
     """在背景執行緒跑辨識與比對；用 queue 把進度送回畫面。報表由畫面端產生（要套用人工確認）。
     first_round=True 時不讀殘值處理清冊、只和清冊比對。辨識過的掃描檔直接用暫存，不重新辨識。"""
     try:
-        ledger = None
+        ledger, empty = None, []
         if not first_round:
             ledger = []
             for p in ledger_files:
-                ledger += core.read_ledger(p)
+                got = core.read_ledger(p)
+                if not got:
+                    empty.append(p)  # 讀不到品項：格式可能不同（畫面上提示，可以複製遮掉內容的結構）
+                ledger += got
         # 沒有清冊時是 None：入帳日期不比對。清冊通常在開程式時已經預先載入好了
         register = reg_cache.get(register_files) if reg_cache else core.load_register(register_files)
-        q.put(("ledger", None if ledger is None else len(ledger), len(register) if register is not None else None))
+        q.put(("ledger", None if ledger is None else len(ledger), len(register) if register is not None else None, empty))
 
         # 每份掃描檔：完整暫存、上次辨識到一半的頁、要辨識的文件（打不開的檔案記成一頁「辨識失敗」，不中斷整批）
         plan = [(p, *core.open_forms(p)) for p in form_files]
@@ -1200,7 +1203,7 @@ class App(tk.Tk):
         self.cb_kind_start = ttk.Combobox(bi, textvariable=self.var_kind, values=(KIND_AUTO, "財產", "物品"),
                                           state="readonly", width=9)
         self.cb_kind_start.pack(side="left", padx=(6, 14))
-        Tooltip(self.cb_kind_start, "財產的單價和清冊的「列帳價值」比；物品和「單價」比。\n自動判斷：依清冊上對到的品項")
+        Tooltip(self.cb_kind_start, "財產的單價和清冊的「列帳價值」比；物品和「帳面價值」比。\n自動判斷：依清冊上對到的品項")
         tk.Label(bi, text="案名", bg=SURFACE, fg=TEXT2).pack(side="left")
         self.ent_case_start = ttk.Entry(bi, textvariable=self.var_case, width=24)
         self.ent_case_start.pack(side="left", padx=(6, 0))
@@ -1452,7 +1455,7 @@ class App(tk.Tk):
                                 self.final[3] if self.final else self._label_register())
         rows = (("類別", ttk.Combobox(frm, textvariable=self.var_kind, values=(KIND_AUTO, "財產", "物品"),
                                        state="readonly", width=12),
-                 "財產的單價和清冊的「列帳價值」比，物品和「單價」比；登錄清單、步驟說明也會跟著換。\n"
+                 "財產的單價和清冊的「列帳價值」比，物品和「帳面價值」比；登錄清單、步驟說明也會跟著換。\n"
                  + (f"自動判斷：依清冊，這批是{guess}。" if guess else "自動判斷：依清冊上對到的品項（還判斷不出來）。")),
                 ("案名", ttk.Entry(frm, textvariable=self.var_case, width=36),
                  "報表檔名和報表總覽會帶上案名。"),
@@ -4036,6 +4039,20 @@ class App(tk.Tk):
             self.toggle_fixed(int(iid))
         return None
 
+    def _ledger_unreadable(self, files):
+        """殘值處理清冊讀不到任何品項：多半是格式和程式認得的不同。可以複製遮掉內容的結構，貼給開發者調整。"""
+        names = "、".join(Path(f).name for f in files)
+        if messagebox.askyesno(
+                "殘值處理清冊讀不到品項",
+                f"{names} 讀不到任何「編號-分號」，可能是格式和程式認得的不同（例如財產和物品的殘值處理清冊排法不一樣）。"
+                "這個檔案的品項都會變成「已登錄卻不在殘值處理清冊上」。\n\n"
+                "要複製這個檔案的結構嗎？數字、英文、品名都會遮掉，只留標題常用字；貼給開發者就能調整。", parent=self):
+            text = "\n\n".join(f"檔案 {i + 1}\n" + core.ledger_layout_text(Path(f)) for i, f in enumerate(files))
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self._ledger_layout = text  # 測試用
+            messagebox.showinfo("已複製", "檔案結構已複製到剪貼簿，可以直接貼上（Ctrl+V）。", parent=self)
+
     def _refresh_ledger_tabs(self):
         self._refresh_notreg_tab()
         ledger, _old, self_probs, register = self.final
@@ -4293,6 +4310,8 @@ class App(tk.Tk):
                 parts.append(f"殘值處理清冊 {ev[1]} 筆")
             parts.append(f"清冊 {ev[2]} 筆" if ev[2] is not None else "未提供清冊（入帳日期不比對）")
             self.lbl_prog.configure(text="、".join(parts))
+            if len(ev) > 3 and ev[3]:
+                self.after(10, lambda files=ev[3]: self._ledger_unreadable(files))
         elif kind == "file_pages":
             self.file_pages = ev[1]
         elif kind == "total":
